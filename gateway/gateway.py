@@ -329,12 +329,13 @@ def flush(queue: Queue, origin: str, token: str) -> None:
 class ResultReader:
     def __init__(self, known: set[str]):
         self.known = known
-        self.result: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        self.result: asyncio.Future[tuple[bytes, int]] = asyncio.get_running_loop().create_future()
         self.seen: Counter[str] = Counter()
 
     def on_frame(self, _char, data: bytearray) -> None:
         if self.result.done():
             return
+        received_ms = time.time_ns() // 1_000_000
         payload = decode.frame_payload(bytes(data))
         if payload is None:
             self.seen[f"bad/{len(data)}"] += 1
@@ -344,12 +345,12 @@ class ResultReader:
             elif fingerprint(payload) in self.known:
                 self.seen["a7/repeat"] += 1
             else:
-                self.result.set_result(payload)
+                self.result.set_result((payload, received_ms))
         elif payload[0] != decode.TYPE_WEIGHT:
             self.seen[f"{payload[0]:02x}/{len(payload)}"] += 1
 
 
-async def read_result(device, known: set[str]) -> bytes | None:
+async def read_result(device, known: set[str]) -> tuple[bytes, int] | None:
     """订阅两个特征，收到首个有效且未见过的 A7 后断开。"""
     from bleak import BleakClient
 
@@ -408,16 +409,16 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
                 await asyncio.sleep(1)
                 continue
             try:
-                payload = await read_result(device, set(seen))
+                result = await read_result(device, set(seen))
             except Exception as e:  # 秤走开、连接中断、BlueZ 报错：都等下一次上秤
                 log.warning("read failed: %s", type(e).__name__)
                 await asyncio.sleep(5)
                 continue
-            if payload is None:
+            if result is None:
                 log.info("connected but no result frame")
                 continue
-            now = time.time()
-            item = measurement(payload, int(now * 1000), height, birth, sex)
+            payload, received_ms = result
+            item = measurement(payload, received_ms, height, birth, sex)
             if item is None:
                 log.warning("unreadable result frame (%d bytes)", len(payload))
                 continue
@@ -480,8 +481,11 @@ async def _check_read_result(old: bytes, new: bytes) -> None:
     reader.on_frame(None, bytearray(framed(old)))
     assert not reader.result.done()
     assert reader.seen == {"a7/invalid": 1, "a7/repeat": 1}
+    before = time.time_ns() // 1_000_000
     reader.on_frame(None, bytearray(framed(new)))
-    assert reader.result.result() == new
+    after = time.time_ns() // 1_000_000
+    payload, received_ms = reader.result.result()
+    assert payload == new and before <= received_ms <= after
 
 
 if __name__ == "__main__":
