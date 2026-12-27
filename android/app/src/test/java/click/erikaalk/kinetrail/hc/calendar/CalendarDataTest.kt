@@ -20,6 +20,15 @@ class CalendarDataTest {
     private val range = parseCalendar(File("../../tests/fixtures/calendar-response.json").readText())
 
     @Test
+    fun `离线日历仅复用同一时区的记录`() {
+        val json = File("../../tests/fixtures/calendar-response.json").readText()
+        assertEquals(range, parseCalendar(json, ZoneId.of("Asia/Shanghai")))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            parseCalendar(json, ZoneId.of("America/New_York"))
+        }
+    }
+
+    @Test
     fun `查询参数保留时区名称中的加号`() {
         val day = LocalDate.of(2026, 9, 15)
         val query = calendarQuery(day, day, ZoneId.of("Etc/GMT+5"))

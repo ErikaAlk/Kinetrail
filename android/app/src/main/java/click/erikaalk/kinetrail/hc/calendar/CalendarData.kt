@@ -71,9 +71,10 @@ private inline fun <T> JSONArray?.map(transform: (JSONObject) -> T): List<T> {
     return (0 until length()).map { transform(getJSONObject(it)) }
 }
 
-fun parseCalendar(body: String): CalendarRange {
+fun parseCalendar(body: String, expectedZone: ZoneId? = null): CalendarRange {
     val root = JSONObject(body)
     val zone = root.stringOrNull("timezone")?.let { ZoneId.of(it) }
+    require(expectedZone == null || zone == expectedZone) { "日历时区与请求不一致" }
     fun calendarTime(text: String?): OffsetDateTime? {
         val instant = time(text) ?: return null
         return if (zone == null) instant else instant.atZoneSameInstant(zone).toOffsetDateTime()

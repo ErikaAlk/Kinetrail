@@ -87,7 +87,7 @@ suspend fun fetchCalendar(token: String, from: LocalDate, to: LocalDate, zone: Z
                     },
                 )
             }
-            text to parseCalendar(text)
+            text to parseCalendar(text, zone)
         } finally {
             connection.disconnect()
         }
