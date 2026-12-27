@@ -398,7 +398,10 @@ export function computeTrainingTrend(
         best: number | null
         e1rm: number | null
         days: Set<string>
-        missing: number
+        loadSets: number
+        loadDays: Set<string>
+        estimateSets: number
+        estimateDays: Set<string>
       }
     >()
 
@@ -451,19 +454,26 @@ export function computeTrainingTrend(
           best: null,
           e1rm: null,
           days: new Set<string>(),
-          missing: 0,
+          loadSets: 0,
+          loadDays: new Set<string>(),
+          estimateSets: 0,
+          estimateDays: new Set<string>(),
         }
         for (const f of flags) s.flags.add(f)
         if (item.sessionOpen) s.flags.add('provisional_session')
         s.sets++
         s.days.add(day)
         if (measurable && basis !== 'bodyweight' && basis !== 'assisted') {
+          s.loadSets++
+          s.loadDays.add(day)
           s.volume += kg * reps
           s.best = Math.max(s.best ?? kg, kg)
           const est = epley(kg, reps)
-          if (est !== null) s.e1rm = Math.max(s.e1rm ?? est, est)
-        } else {
-          s.missing++
+          if (est !== null) {
+            s.estimateSets++
+            s.estimateDays.add(day)
+            s.e1rm = Math.max(s.e1rm ?? est, est)
+          }
         }
         series.set(key, s)
       })
@@ -523,14 +533,20 @@ export function computeTrainingTrend(
     if (includeSeries) {
       for (const [key, s] of [...series].sort(([a], [b]) => (a < b ? -1 : 1))) {
         const flags = [...s.flags]
-        add(key, 'volume_kg', s.best === null ? null : s.volume, 'kg', s.sets, s.days.size, s.missing, flags)
+        const missing = s.sets - s.loadSets
+        add(key, 'volume_kg', s.loadSets ? s.volume : null, 'kg', s.loadSets, s.loadDays.size, missing, flags)
         add(key, 'working_sets', s.sets, 'set', s.sets, s.days.size, 0, flags)
-        add(key, 'best_load_kg', s.best, 'kg', s.sets, s.days.size, s.missing, flags)
-        add(key, 'e1rm_epley_kg', s.e1rm, 'kg', s.sets, s.days.size, s.missing, [
-          'estimate',
-          'epley_v1',
-          ...flags,
-        ])
+        add(key, 'best_load_kg', s.best, 'kg', s.loadSets, s.loadDays.size, missing, flags)
+        add(
+          key,
+          'e1rm_epley_kg',
+          s.e1rm,
+          'kg',
+          s.estimateSets,
+          s.estimateDays.size,
+          s.sets - s.estimateSets,
+          ['estimate', 'epley_v1', ...flags],
+        )
       }
     }
   }

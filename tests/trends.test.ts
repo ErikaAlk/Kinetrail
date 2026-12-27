@@ -260,6 +260,26 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(sets.every((s) => s.value === 1)).toBe(true)
   })
 
+  it('负重、估算最大重量和训练组数分别统计有效样本和日期', () => {
+    const series = 'series:高位下拉|健身房|器械a|unspecified'
+    const extra = entry('s5', '2026-09-17T10:00:00Z', {
+      exercise_name_raw: '高位下拉',
+      category: 'strength',
+      equipment_label: '器械A',
+      sets: [{ reps: 8 }],
+    })
+    const trend = computeTrainingTrend([...items, extra], range, 'week', true)
+    expect(find(trend, series, 'working_sets')).toMatchObject({ samples: 4, valid_days: 2, missing_count: 0 })
+    for (const metric of ['volume_kg', 'best_load_kg']) {
+      expect(find(trend, series, metric)).toMatchObject({ samples: 3, valid_days: 1, missing_count: 1 })
+    }
+    expect(find(trend, series, 'e1rm_epley_kg')).toMatchObject({
+      samples: 1,
+      valid_days: 1,
+      missing_count: 3,
+    })
+  })
+
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {
     const a = find(points, 'series:高位下拉|健身房|器械a|unspecified', 'e1rm_epley_kg')
     expect(a.value).toBe(60) // 12 次不估算，10 次：45×(1+10/30)
