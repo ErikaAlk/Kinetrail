@@ -62,6 +62,18 @@ class DeliveryTest(unittest.TestCase):
         self.assertTrue(acknowledge(self.queue, self.batch, result))
         self.assertEqual(Queue(self.path).items, [arrival])
 
+    def test_late_receipt_cannot_overwrite_restarted_gateway(self):
+        self.queue.close()
+        restarted = Queue(self.path)
+        arrival = {"time_ms": 30, "a7_hex": "a703"}
+        restarted.enqueue(arrival, restarted.recover_seen())
+        result = {"accepted": 2, "unchanged": 0, "rejected": []}
+        self.assertFalse(acknowledge(self.queue, self.batch, result))
+        self.assertEqual(self.queue.head(50), [])
+        with self.assertRaises(RuntimeError):
+            self.queue.enqueue(arrival, self.seen)
+        self.assertEqual(Queue(self.path).items, self.batch + [arrival])
+
 
 if __name__ == "__main__":
     unittest.main()

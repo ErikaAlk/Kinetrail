@@ -164,6 +164,11 @@ class Queue:
         with self.lock:
             return [] if self.closed else self.items[:count]
 
+    def close(self) -> None:
+        """等当前文件写入完成，再禁止旧实例处理迟到的网络回执。"""
+        with self.lock:
+            self.closed = True
+
     def drop_first(self, count: int) -> bool:
         # 按位置删刚发出去的那一批：不同称重可能同一毫秒（时钟回拨），按时间删会连没发的一起删掉
         with self.lock:
@@ -377,8 +382,11 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
             log.info("measured, %d pending", len(queue.items))
             # 秤出结果后还会亮一阵、继续广播；歇一会儿再扫，免得反复连它（BlueZ 在设备停播约 30 秒后才从缓存里清掉）
             await asyncio.sleep(60)
-    finally:  # 被外层重启（HA 集成）时别留下一个还在推送的旧任务
+    finally:
+        # 取消 asyncio 任务不会终止已经发出的线程请求。重启前先收回旧队列的写入权。
+        await asyncio.to_thread(queue.close)
         push_task.cancel()
+        await asyncio.gather(push_task, return_exceptions=True)
 
 
 def _self_check() -> None:
