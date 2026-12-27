@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -47,6 +48,11 @@ RESULT_TIMEOUT_S = 60      # 连上之后等 A7 的时长：站稳、测阻抗�
 # 按时间淘汰的话，秤每次连接都重发的旧帧过期后会被当成新的，网关拿着它断开、漏掉真正的新结果。
 SEEN_LIMIT = 500
 MAX_PER_REQUEST = 50
+REJECTION_CODES = frozenset({
+    "SCALE_FRAME_INVALID", "SCALE_VALUE_OUT_OF_RANGE", "SCALE_BEFORE_CUTOVER",
+    "SCALE_FUTURE_TIME", "SCALE_METRICS_INCONSISTENT", "SCALE_DUPLICATE",
+    "SCALE_NO_REFERENCE", "SCALE_WEIGHT_OUT_OF_WINDOW", "MEASUREMENT_DELETED",
+})
 # 按北京时间算称重当天的整岁（中国不用夏令时，固定 +8 就够，不依赖系统时区和 tzdata）
 LOCAL_TZ = dt.timezone(dt.timedelta(hours=8))
 
@@ -201,6 +207,39 @@ def post(origin: str, token: str, items: list[dict]) -> tuple[int, dict]:
             return e.code, {}
 
 
+def complete_receipt(batch: list[dict], result: object) -> bool:
+    if not isinstance(result, dict):
+        return False
+    accepted, unchanged, rejected = (result.get(k) for k in ("accepted", "unchanged", "rejected"))
+    if any(type(n) is not int or n < 0 for n in (accepted, unchanged)):
+        return False
+    if not isinstance(rejected, list) or accepted + unchanged + len(rejected) != len(batch):
+        return False
+    remaining = Counter(item["time_ms"] for item in batch)
+    for row in rejected:
+        if not isinstance(row, dict) or type(row.get("time_ms")) is not int:
+            return False
+        code = row.get("code")
+        if not isinstance(code, str) or code not in REJECTION_CODES:
+            return False
+        stamp = row["time_ms"]
+        if remaining[stamp] == 0:
+            return False
+        remaining[stamp] -= 1
+    return True
+
+
+def acknowledge(queue: Queue, batch: list[dict], result: dict) -> bool:
+    if not complete_receipt(batch, result):
+        log.warning("incomplete push receipt, %d pending", len(queue.items))
+        return False
+    codes = sorted({r["code"] for r in result["rejected"]})
+    log.info("pushed %d: accepted=%s unchanged=%s rejected=%s",
+             len(batch), result["accepted"], result["unchanged"], codes or "none")
+    queue.drop_first(len(batch))
+    return True
+
+
 def flush(queue: Queue, origin: str, token: str) -> None:
     """推送队列。200 时每一项都有了结果（写入、未变或拒绝），全部移出；
     400 是请求本身不对，重试也不会好，丢掉这批并记一行；其余（网络、401、429、5xx）留着下次再推。"""
@@ -211,9 +250,9 @@ def flush(queue: Queue, origin: str, token: str) -> None:
             log.warning("push failed: %s, %d pending", type(e).__name__, len(queue.items))
             return
         if status == 200:
-            codes = sorted({r.get("code", "?") for r in result.get("rejected", [])})
-            log.info("pushed %d: accepted=%s unchanged=%s rejected=%s",
-                     len(batch), result.get("accepted"), result.get("unchanged"), codes or "none")
+            if not acknowledge(queue, batch, result):
+                return
+            continue
         elif status == 400:
             log.error("server rejected the request format (%s), dropping %d", result.get("error"), len(batch))
         else:
