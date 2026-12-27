@@ -419,26 +419,32 @@ export async function stageBatch(
   nowMs: number,
 ): Promise<StageResult> {
   const existing = new Map<string, { id: string; latestHash: string | null }>()
-  const rows = await db
-    .prepare(
-      `SELECT r.id, r.dataset, r.profile_ref, r.source_record_id,
-        (SELECT v.raw_hash FROM raw_record_versions v WHERE v.raw_record_id = r.id AND v.published = 1
-         ORDER BY v.generation DESC, v.stage_index DESC LIMIT 1) AS latest_hash
-       FROM raw_records r WHERE r.owner_id = ?`,
-    )
-    .bind(ownerId)
-    .all<{
-      id: string
-      dataset: string
-      profile_ref: string
-      source_record_id: string
-      latest_hash: string | null
-    }>()
-  for (const row of rows.results) {
-    existing.set(`${row.dataset}\u0000${row.profile_ref}\u0000${row.source_record_id}`, {
-      id: row.id,
-      latestHash: row.latest_hash,
-    })
+  // 以本批次为外层循环，逐项命中 raw_records 的四列唯一索引。空批次无需读取历史。
+  const identities = prepared.records.map((r) => [r.dataset, r.profileRef, r.sourceRecordId])
+  for (const pack of packJson(identities)) {
+    const rows = await db
+      .prepare(
+        `SELECT r.id, r.dataset, r.profile_ref, r.source_record_id,
+          (SELECT v.raw_hash FROM raw_record_versions v WHERE v.raw_record_id = r.id AND v.published = 1
+           ORDER BY v.generation DESC, v.stage_index DESC LIMIT 1) AS latest_hash
+         FROM json_each(?2) j CROSS JOIN raw_records r
+         WHERE r.owner_id = ?1 AND r.dataset = json_extract(j.value, '$[0]')
+         AND r.profile_ref = json_extract(j.value, '$[1]') AND r.source_record_id = json_extract(j.value, '$[2]')`,
+      )
+      .bind(ownerId, pack)
+      .all<{
+        id: string
+        dataset: string
+        profile_ref: string
+        source_record_id: string
+        latest_hash: string | null
+      }>()
+    for (const row of rows.results) {
+      existing.set(`${row.dataset}\u0000${row.profile_ref}\u0000${row.source_record_id}`, {
+        id: row.id,
+        latestHash: row.latest_hash,
+      })
+    }
   }
 
   const newRecords: unknown[] = []
