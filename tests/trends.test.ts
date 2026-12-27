@@ -181,6 +181,9 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
   const points = computeTrainingTrend(items, range, 'week', true)
 
   it('频率、有效训练日、组数、外部负重训练量', () => {
+    expect(computeTrainingTrend(items, range, 'week', false)).toEqual(
+      points.filter((p) => p.group_key === 'all'),
+    )
     expect(find(points, 'all', 'sessions').value).toBe(4)
     expect(find(points, 'all', 'sessions').quality_flags).toContain('provisional_session')
     expect(find(points, 'all', 'training_days').value).toBe(4)
@@ -190,6 +193,48 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(find(points, 'all', 'volume_kg').value).toBeCloseTo(1530 + 100 * 0.45359237 * 5 + 300 + 312.5, 9)
     expect(find(points, 'all', 'cardio_duration_seconds').value).toBe(1200)
     expect(find(points, 'all', 'cardio_distance_m').value).toBe(3000)
+  })
+
+  it('有氧时长和距离分别统计有效分段和日期，并保留明确记录的零距离', () => {
+    const segments = [
+      entry('s1', '2026-09-14T10:00:00Z', {
+        exercise_name_raw: '单车',
+        category: 'cardio',
+        sets: [{ duration_seconds: 300 }],
+      }),
+      entry('s3', '2026-09-16T10:00:00Z', {
+        exercise_name_raw: '单车',
+        category: 'cardio',
+        sets: [{ duration_seconds: 60 }],
+      }),
+      entry('s2', '2026-09-15T10:00:00Z', {
+        exercise_name_raw: '步行',
+        category: 'cardio',
+        sets: [{ distance_value: 0, distance_unit: 'm' }],
+      }),
+    ]
+    const result = computeTrainingTrend(segments, range, 'week', false)
+    expect(find(result, 'all', 'cardio_distance_m')).toMatchObject({
+      value: 0,
+      samples: 1,
+      valid_days: 1,
+      missing_count: 2,
+    })
+    expect(find(result, 'all', 'cardio_duration_seconds')).toMatchObject({
+      value: 360,
+      samples: 2,
+      valid_days: 2,
+      missing_count: 1,
+    })
+  })
+
+  it('力量序列包含未结束的训练时标记为临时结果，其他序列不受影响', () => {
+    const pending = points.filter((p) => p.group_key.startsWith('series:引体|'))
+    const completed = points.filter((p) => p.group_key.startsWith('series:卧推|'))
+    expect(pending).toHaveLength(4)
+    expect(completed).toHaveLength(8)
+    for (const p of pending) expect(p.quality_flags).toContain('provisional_session')
+    for (const p of completed) expect(p.quality_flags).not.toContain('provisional_session')
   })
 
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {

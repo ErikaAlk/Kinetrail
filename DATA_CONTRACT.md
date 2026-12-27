@@ -191,7 +191,7 @@ amend 必须提供稳定 entry_id、session_id、expected_revision、修正原�
 - 训练频率：有 active completed entry 的 session 数；有效训练日：有该事实的本地日期去重。open 中已完成组可计入，但标 `provisional_session=true`；空 session 不计。
 - 力量训练量：仅可确认 external load、kg 和 reps 的组 `Σ(load_kg × reps)`；warmup 默认单列；未知器械/单侧口径不合并。bodyweight、assisted 不套同一公式。
 - 最好组保留重量/次数/器械/日期原数据；e1RM 用 Epley `kg*(1+reps/30)`（2–10 次），1 次使用实际 kg，超过 10 次/未知负荷不估算。标 `estimate/epley_v1`，不当作实测 1RM。
-- 有氧时长 Σ已报告完成 segment.duration；距离按可转换单位累计。不要将 session 总时长再与 segment 时长相加。
+- 有氧时长累计已报告的分段时长，距离按可转换单位累计。两个指标分别统计有值的分段数、有效日期数和缺失分段数。明确记录的零值有效，全部缺失时返回 null。整场时长不参与分段求和。
 - session 总时长只在明确 start/end 或用户报告时给出，并标来源；不同维度的时长不互相替代。
 - 综合概览并列同一时区/窗口下体测和训练，不进行医疗判断或因果推断。每个指标附 samples、valid_days、missing_count、formula_version、比较分组和质量标记。
 
