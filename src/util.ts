@@ -216,12 +216,6 @@ function zonedParts(ms: number, tz: string) {
   return out as { year: number; month: number; day: number; hour: number; minute: number; second: number }
 }
 
-export function tzOffsetMinutes(ms: number, tz: string): number {
-  const p = zonedParts(ms, tz)
-  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
-  return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
-}
-
 const pad = (n: number, width = 2) => String(n).padStart(width, '0')
 
 export function localDate(ms: number, tz: string): string {
@@ -229,24 +223,11 @@ export function localDate(ms: number, tz: string): string {
   return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}`
 }
 
-/** 本地日期 00:00 对应的 UTC 毫秒（两次偏移迭代，覆盖夏令时切换日）。 */
-export function zonedMidnight(date: string, tz: string): number {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
-  const guess = Date.UTC(y, m - 1, d)
-  const first = guess - tzOffsetMinutes(guess, tz) * 60_000
-  return guess - tzOffsetMinutes(first, tz) * 60_000
-}
-
-export function addDays(date: string, days: number): string {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
-  const t = new Date(Date.UTC(y, m - 1, d + days))
-  return `${pad(t.getUTCFullYear(), 4)}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`
-}
-
 /** UTC 毫秒 → 带目标时区偏移的 RFC3339（秒精度）。 */
 export function isoInZone(ms: number, tz: string): string {
   const p = zonedParts(ms, tz)
-  const offset = tzOffsetMinutes(ms, tz)
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
+  const offset = Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
   const sign = offset < 0 ? '-' : '+'
   const abs = Math.abs(offset)
   return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
