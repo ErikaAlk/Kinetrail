@@ -20,7 +20,6 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.lifecycle.lifecycleScope
 import click.erikaalk.kinetrail.hc.calendar.CalendarRange
 import click.erikaalk.kinetrail.hc.calendar.fetchCalendar
-import click.erikaalk.kinetrail.hc.calendar.postDeleteMeasurement
 import click.erikaalk.kinetrail.hc.report.ReportFormat
 import click.erikaalk.kinetrail.hc.report.recognizeReport
 import click.erikaalk.kinetrail.hc.report.toIngestJson
@@ -32,6 +31,7 @@ import click.erikaalk.kinetrail.hc.ui.Screen
 import click.erikaalk.kinetrail.hc.ui.UploadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -46,7 +46,8 @@ class MainActivity : ComponentActivity(), AppActions {
     private val state = AppState()
     private var running: Job? = null
     private var reportAttempt = 0
-    private val calendarCache by lazy { (application as KinetrailApplication).calendarCache }
+    private val app get() = application as KinetrailApplication
+    private val calendarCache get() = app.calendarCache
     private var calendarJob: Job? = null
     private var calendarZone: ZoneId? = null
 
@@ -173,16 +174,15 @@ class MainActivity : ComponentActivity(), AppActions {
      */
     override fun deleteMeasurement(recordId: String) {
         val token = TokenStore.load(prefs) ?: return
-        if (state.deletingRecord != null) return
+        if (state.deletingRecord != null || app.pendingDeletion != null) return
         val month = state.month
         state.deletingRecord = recordId
         calendarJob?.cancel()
         state.deleteFailure = null
+        val deletion = app.deleteMeasurement(token, month, recordId)
         lifecycleScope.launch {
-            val result = runCatching { postDeleteMeasurement(token, recordId) }
-            result
+            deletion.await()
                 .onSuccess {
-                    withContext(Dispatchers.IO) { calendarCache.invalidate(month, recordId) }
                     if (state.calendarLoadedMonth == month) {
                         state.calendarDays = state.calendarDays.mapValues { (_, day) ->
                             day.copy(measurements = day.measurements.filterNot { it.recordId == recordId })
@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity(), AppActions {
      */
     private fun loadCalendar(month: YearMonth, silent: Boolean = false) {
         if (state.deletingRecord != null) return
-        val attempt = calendarCache.begin()
+        calendarJob?.cancel()
         val zone = ZoneId.systemDefault()
         if (calendarZone != zone) {
             calendarZone = zone
@@ -217,6 +217,8 @@ class MainActivity : ComponentActivity(), AppActions {
             state.calendarError = if (token == null) "保存推送令牌后才能读取日历" else null
         }
         calendarJob = lifecycleScope.launch {
+            app.pendingDeletion?.await()
+            val attempt = calendarCache.begin()
             if (state.calendarLoadedMonth != month) {
                 val cached = withContext(Dispatchers.IO) {
                     runCatching { calendarCache.read(month, zone) }.getOrNull()
@@ -230,6 +232,7 @@ class MainActivity : ComponentActivity(), AppActions {
                 state.calendarError = null
             }
             val result = runCatching { fetchCalendar(token, month, zone) }
+            ensureActive()
             if (!calendarCache.current(attempt)) return@launch
             state.calendarLoading = false
             result

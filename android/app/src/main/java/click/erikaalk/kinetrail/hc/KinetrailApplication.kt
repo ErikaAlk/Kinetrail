@@ -5,10 +5,30 @@ import android.content.Context
 import click.erikaalk.backup.BackupHooks
 import click.erikaalk.backup.CloudBackup
 import click.erikaalk.kinetrail.hc.calendar.CalendarCache
+import click.erikaalk.kinetrail.hc.calendar.postDeleteMeasurement
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.YearMonth
 
 class KinetrailApplication : Application() {
     internal val calendarCache by lazy { CalendarCache(cacheDir) }
+    private val calendarScope = MainScope()
+    private var deletion: Deferred<Result<Unit>>? = null
+
+    // 由主线程提交和查询。Activity 重建时，已确认的删除仍需完成本机缓存清理。
+    internal val pendingDeletion get() = deletion?.takeUnless { it.isCompleted }
+
+    internal fun deleteMeasurement(token: String, month: YearMonth, recordId: String): Deferred<Result<Unit>> {
+        check(pendingDeletion == null)
+        return calendarScope.async {
+            runCatching { postDeleteMeasurement(token, recordId) }
+                .onSuccess { withContext(Dispatchers.IO) { calendarCache.invalidate(month, recordId) } }
+        }.also { deletion = it }
+    }
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
