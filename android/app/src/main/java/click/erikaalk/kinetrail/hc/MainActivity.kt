@@ -20,7 +20,6 @@ import androidx.health.connect.client.permission.HealthPermission
 import androidx.lifecycle.lifecycleScope
 import click.erikaalk.kinetrail.hc.calendar.CalendarRange
 import click.erikaalk.kinetrail.hc.calendar.fetchCalendar
-import click.erikaalk.kinetrail.hc.calendar.parseCalendar
 import click.erikaalk.kinetrail.hc.calendar.postDeleteMeasurement
 import click.erikaalk.kinetrail.hc.report.ReportFormat
 import click.erikaalk.kinetrail.hc.report.recognizeReport
@@ -35,7 +34,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.time.LocalDate
@@ -48,7 +46,7 @@ class MainActivity : ComponentActivity(), AppActions {
     private val state = AppState()
     private var running: Job? = null
     private var reportAttempt = 0
-    private var calendarAttempt = 0
+    private val calendarCache by lazy { (application as KinetrailApplication).calendarCache }
     private var calendarJob: Job? = null
     private var calendarZone: ZoneId? = null
 
@@ -178,13 +176,13 @@ class MainActivity : ComponentActivity(), AppActions {
         if (state.deletingRecord != null) return
         val month = state.month
         state.deletingRecord = recordId
+        calendarJob?.cancel()
         state.deleteFailure = null
         lifecycleScope.launch {
             val result = runCatching { postDeleteMeasurement(token, recordId) }
-            state.deletingRecord = null
             result
                 .onSuccess {
-                    withContext(Dispatchers.IO) { calendarFile(month).delete() }
+                    withContext(Dispatchers.IO) { calendarCache.invalidate(month) }
                     if (state.calendarLoadedMonth == month) {
                         state.calendarDays = state.calendarDays.mapValues { (_, day) ->
                             day.copy(measurements = day.measurements.filterNot { it.recordId == recordId })
@@ -192,6 +190,7 @@ class MainActivity : ComponentActivity(), AppActions {
                     }
                 }
                 .onFailure { state.deleteFailure = recordId to it.userMessage("删除") }
+            state.deletingRecord = null
             loadCalendar(state.month)
         }
     }
@@ -205,7 +204,8 @@ class MainActivity : ComponentActivity(), AppActions {
      * 页面不跳动，结果回来再一起换；什么都没有时和手动刷新一样显示读取中。
      */
     private fun loadCalendar(month: YearMonth, silent: Boolean = false) {
-        val attempt = ++calendarAttempt
+        if (state.deletingRecord != null) return
+        val attempt = calendarCache.begin()
         val zone = ZoneId.systemDefault()
         if (calendarZone != zone) {
             calendarZone = zone
@@ -219,9 +219,9 @@ class MainActivity : ComponentActivity(), AppActions {
         calendarJob = lifecycleScope.launch {
             if (state.calendarLoadedMonth != month) {
                 val cached = withContext(Dispatchers.IO) {
-                    runCatching { parseCalendar(calendarFile(month).readText(), zone) }.getOrNull()
+                    runCatching { calendarCache.read(month, zone) }.getOrNull()
                 }
-                if (attempt != calendarAttempt) return@launch
+                if (!calendarCache.current(attempt)) return@launch
                 showCalendar(month, cached)
             }
             if (token == null) return@launch
@@ -230,17 +230,14 @@ class MainActivity : ComponentActivity(), AppActions {
                 state.calendarError = null
             }
             val result = runCatching { fetchCalendar(token, month, zone) }
-            if (attempt != calendarAttempt) return@launch
+            if (!calendarCache.current(attempt)) return@launch
             state.calendarLoading = false
             result
                 .onSuccess { (json, range) ->
                     state.calendarError = null
                     showCalendar(month, range)
-                    // 先写临时文件再改名，写到一半被杀也不会留下半份
                     withContext(Dispatchers.IO) {
-                        runCatching {
-                            File(cacheDir, "calendar-$month.json.tmp").apply { writeText(json) }.renameTo(calendarFile(month))
-                        }
+                        runCatching { calendarCache.write(month, attempt, json) }
                     }
                 }
                 .onFailure {
@@ -261,9 +258,6 @@ class MainActivity : ComponentActivity(), AppActions {
         state.calendarTruncated = range?.truncated == true
         state.calendarLoadedMonth = month.takeIf { range != null }
     }
-
-    /** 每个月一份服务端原文。放应用缓存目录：App 不开备份，系统空间紧张时可以清掉，清了只是下次先空着。 */
-    private fun calendarFile(month: YearMonth) = File(cacheDir, "calendar-$month.json")
 
     /** 协程里的异常必须接住，否则界面停在“同步中”且没有提示。结果写进 prefs，下次打开还能看到。 */
     private suspend fun runSync() {

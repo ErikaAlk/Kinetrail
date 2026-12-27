@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.Context
 import click.erikaalk.backup.BackupHooks
 import click.erikaalk.backup.CloudBackup
+import click.erikaalk.kinetrail.hc.calendar.CalendarCache
 import org.json.JSONObject
 
 class KinetrailApplication : Application() {
+    internal val calendarCache by lazy { CalendarCache(cacheDir) }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         CloudBackup.install(base, object : BackupHooks {
