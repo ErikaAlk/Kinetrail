@@ -271,6 +271,24 @@ describe('训练事实：开始、多轮追加、逐组与有氧', () => {
 })
 
 describe('训练事实：幂等、并发与未持久化语义', () => {
+  it('同键结束请求交错读取收据和会话时都返回首次提交结果', async () => {
+    const { ctx, ownerId } = setup()
+    const first = (await record(ctx, {})).data as Loose
+    const args = {
+      session_id: first.session_id,
+      idempotency_key: key(),
+      expected_revision: 1,
+      ended_at: at('19:00'),
+      raw_text: '练完了',
+    }
+    const pending = finalizeWorkoutSession(args, ctx)
+    await count('workout_events', ownerId)
+    await getWriteReceipt({ idempotency_key: args.idempotency_key }, ctx)
+    const [committed, repeated] = await Promise.all([pending, finalizeWorkoutSession(args, ctx)])
+    expect(repeated.data).toEqual(committed.data)
+    expect(await count('workout_events', ownerId)).toBe(2)
+  })
+
   it('同键同请求重试与并发只产生一次效果；同键不同参数冲突；不同键相同内容照常保存并提示', async () => {
     const { ctx, ownerId } = setup()
     const args = {

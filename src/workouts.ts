@@ -356,7 +356,7 @@ async function runWrite(
   ctx: ToolContext,
   tool: string,
   args: WriteBase & Record<string, unknown>,
-  plan: (hash: string, nowMs: number) => Promise<CommitPlan>,
+  plan: (hash: string, nowMs: number) => Promise<CommitPlan | KtError>,
 ): Promise<ToolOutcome> {
   const db = ctx.env.DB
   const hash = await payloadHash(tool, args)
@@ -368,6 +368,12 @@ async function runWrite(
 
   const nowMs = ctx.deps.now()
   const built = await plan(hash, nowMs)
+  if (built instanceof KtError) {
+    // 首次查收据与读取会话之间，同键请求可能已提交。状态冲突时以收据为准。
+    const concurrent = await readReceipt(db, ctx.ownerId, args.idempotency_key)
+    if (concurrent) return replay(concurrent, tool, hash)
+    throw built
+  }
   const outcome: StoredOutcome = { receipt: built.receipt, summary: built.summary }
   const receiptStatement = db
     .prepare(
@@ -592,24 +598,24 @@ export async function recordWorkoutEvent(args: RecordArgs, ctx: ToolContext): Pr
       let session: SessionRow | null = null
       if (args.session_id) {
         session = await loadSession(db, ctx.ownerId, args.session_id)
-        if (session.status !== 'open') throw new KtError('SESSION_FINALIZED')
+        if (session.status !== 'open') return new KtError('SESSION_FINALIZED')
       } else {
         const opens = await openCandidates(db, ctx.ownerId)
-        if (opens.length > 1) throw new KtError('SESSION_AMBIGUOUS')
+        if (opens.length > 1) return new KtError('SESSION_AMBIGUOUS')
         if (opens.length === 1) {
           const only = opens[0] as SessionRow
           const facilityOk = !only.facility || facilities.every((f) => f === only.facility)
-          if (!autoEligible(only, nowMs) || !facilityOk) throw new KtError('SESSION_SELECTION_REQUIRED')
+          if (!autoEligible(only, nowMs) || !facilityOk) return new KtError('SESSION_SELECTION_REQUIRED')
           session = only
         }
       }
       if (session && occurredMs < session.started_at_ms - SESSION_POLICY.backfillToleranceMs) {
         // 补录过去的训练不能串进当前会话。
-        throw new KtError('SESSION_SELECTION_REQUIRED', { category: 'backfill_before_session' })
+        return new KtError('SESSION_SELECTION_REQUIRED', { category: 'backfill_before_session' })
       }
       const currentRevision = session?.revision ?? 0
       if (args.expected_revision !== currentRevision) {
-        throw new KtError('REVISION_CONFLICT', { currentRevision })
+        return new KtError('REVISION_CONFLICT', { currentRevision })
       }
 
       const sessionId = session?.id ?? crypto.randomUUID()
@@ -774,9 +780,9 @@ export async function finalizeWorkoutSession(args: FinalizeArgs, ctx: ToolContex
     async (hash, nowMs) => {
       const db = ctx.env.DB
       const session = await loadSession(db, ctx.ownerId, args.session_id)
-      if (session.status !== 'open') throw new KtError('SESSION_FINALIZED')
+      if (session.status !== 'open') return new KtError('SESSION_FINALIZED')
       if (session.revision !== args.expected_revision) {
-        throw new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
+        return new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
       }
       const endedMs = instant(args.ended_at, nowMs, 'ended_at')
       if (endedMs < session.started_at_ms)
@@ -868,10 +874,10 @@ export async function reopenWorkoutSession(args: ReopenArgs, ctx: ToolContext): 
       const db = ctx.env.DB
       const session = await loadSession(db, ctx.ownerId, args.session_id)
       if (session.revision !== args.expected_revision) {
-        throw new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
+        return new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
       }
       if (session.status !== 'finalized')
-        throw new KtError('INVALID_INPUT', { category: 'session_not_finalized' })
+        return new KtError('INVALID_INPUT', { category: 'session_not_finalized' })
       const eventId = crypto.randomUUID()
       const next = session.revision + 1
       const receipt: Receipt = {
@@ -941,7 +947,7 @@ export async function amendWorkoutEntry(args: AmendArgs, ctx: ToolContext): Prom
         .first<EntryVersionRow>()
       if (!latest) throw new KtError('NOT_FOUND')
       if (session.revision !== args.expected_revision) {
-        throw new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
+        return new KtError('REVISION_CONFLICT', { currentRevision: session.revision })
       }
       const stored = normalizeEntry(args.replacement)
       const eventId = crypto.randomUUID()
