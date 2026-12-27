@@ -63,14 +63,24 @@ def age_on(birth: dt.date, day: dt.date) -> int:
     return day.year - birth.year - ((day.month, day.day) < (birth.month, birth.day))
 
 
+def decode_result(payload: bytes) -> decode.Measurement | None:
+    """按服务端的 A7 长度、阻抗尾部和体重范围筛选结果。"""
+    if not 11 <= len(payload) <= 60 or payload[0] != decode.TYPE_RESULT:
+        return None
+    m = decode.decode(payload)
+    if m is None or len(payload) > 11 + 2 * len(m.impedances_ohm) + 8:
+        return None
+    return m if 2 < m.weight_kg <= 400 else None
+
+
 def measurement(payload: bytes, time_ms: int, height: int, birth: dt.date, sex: int) -> dict | None:
     """A7 载荷 -> 推送项。不是 A7 或读不出体重返回 None。
 
     体重和阻抗由服务端从 a7_hex 自己解，这里只附算法输入和 WLA37 的输出。
     阻抗过不了算法门限（没光脚、没握手柄）时只有 BMI。
     """
-    m = decode.decode(payload)
-    if m is None or m.alg_type is None or m.weight_kg <= 0:
+    m = decode_result(payload)
+    if m is None:
         return None
     age = age_on(birth, dt.datetime.fromtimestamp(time_ms / 1000, LOCAL_TZ).date())
     metrics: dict[str, float] = {"bmi": wla37.ceil(m.weight_kg * 10000.0 / (height * height))}
@@ -316,38 +326,48 @@ def flush(queue: Queue, origin: str, token: str) -> None:
         remaining -= len(batch)
 
 
-async def read_result(device, known: set[str]) -> bytes | None:
-    """连秤、订阅，等到一帧没见过的 A7 就断开。见过的（秤重发的旧结果）跳过接着等，免得拿着旧帧断开、漏掉新称重。
-    其他帧只记类型和长度，给以后查协议用。"""
-    from bleak import BleakClient
+class ResultReader:
+    def __init__(self, known: set[str]):
+        self.known = known
+        self.received: tuple[bytes, int] | None = None
+        self.ready = asyncio.Event()
+        self.seen: Counter[str] = Counter()
 
-    loop = asyncio.get_running_loop()
-    result: asyncio.Future[bytes] = loop.create_future()
-    seen: dict[str, int] = {}
-
-    def on_frame(_char, data: bytearray) -> None:
+    def on_frame(self, _char, data: bytearray) -> None:
+        if self.ready.is_set():
+            return
+        received_ms = time.time_ns() // 1_000_000
         payload = decode.frame_payload(bytes(data))
         if payload is None:
-            seen[f"bad/{len(data)}"] = seen.get(f"bad/{len(data)}", 0) + 1
+            self.seen[f"bad/{len(data)}"] += 1
         elif payload[0] == decode.TYPE_RESULT:
-            if fingerprint(payload) in known:
-                seen["a7/repeat"] = seen.get("a7/repeat", 0) + 1
-            elif not result.done():
-                result.set_result(payload)
+            if decode_result(payload) is None:
+                self.seen["a7/invalid"] += 1
+            elif fingerprint(payload) in self.known:
+                self.seen["a7/repeat"] += 1
+            else:
+                self.received = payload, received_ms
+                self.ready.set()
         elif payload[0] != decode.TYPE_WEIGHT:
-            key = f"{payload[0]:02x}/{len(payload)}"
-            seen[key] = seen.get(key, 0) + 1
+            self.seen[f"{payload[0]:02x}/{len(payload)}"] += 1
+
+
+async def read_result(device, reader: ResultReader) -> None:
+    """订阅两个特征，收到首个有效且未见过的 A7 后断开。"""
+    from bleak import BleakClient
 
     async with BleakClient(device, timeout=20.0) as client:
         for uuid in (FFB2, FFB3):
-            await client.start_notify(uuid, on_frame)
+            if reader.ready.is_set():
+                break
+            await client.start_notify(uuid, reader.on_frame)
         try:
-            return await asyncio.wait_for(result, RESULT_TIMEOUT_S)
+            await asyncio.wait_for(reader.ready.wait(), RESULT_TIMEOUT_S)
         except asyncio.TimeoutError:
-            return None
+            return
         finally:
-            if seen:
-                log.info("other frames: %s", seen)
+            if reader.seen:
+                log.info("other frames: %s", dict(reader.seen))
 
 
 async def pusher(queue: Queue, origin: str, token: str, wake: asyncio.Event) -> None:
@@ -391,17 +411,20 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
                 # HA 的蓝牙包装类找不到设备时立刻返回、不等满 timeout；不歇一下就是个不让出的死循环，会卡死 HA 的事件循环
                 await asyncio.sleep(1)
                 continue
+            # 已经收到的结果独立于后续订阅和断开连接的成败。
+            reader = ResultReader(set(seen))
             try:
-                payload = await read_result(device, set(seen))
-            except Exception as e:  # 秤走开、连接中断、BlueZ 报错：都等下一次上秤
+                await read_result(device, reader)
+            except Exception as e:
                 log.warning("read failed: %s", type(e).__name__)
-                await asyncio.sleep(5)
-                continue
-            if payload is None:
+                if reader.received is None:
+                    await asyncio.sleep(5)
+                    continue
+            if reader.received is None:
                 log.info("connected but no result frame")
                 continue
-            now = time.time()
-            item = measurement(payload, int(now * 1000), height, birth, sex)
+            payload, received_ms = reader.received
+            item = measurement(payload, received_ms, height, birth, sex)
             if item is None:
                 log.warning("unreadable result frame (%d bytes)", len(payload))
                 continue
@@ -455,38 +478,22 @@ def _self_check() -> None:
 
 
 async def _check_read_result(old: bytes, new: bytes) -> None:
-    """用假的 BleakClient 喂两帧：旧帧（已见过）在前，新帧在后。"""
-    import types
-
+    """校验和正确的截断帧和旧帧均不能提前结束本次读取。"""
     def framed(p: bytes) -> bytes:
         return bytes([0]) + len(p).to_bytes(2, "big") + bytes([0]) + p + bytes([sum(p) & 0x1F])
 
-    class FakeClient:
-        def __init__(self, _device, timeout):
-            self.callbacks = []
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return False
-
-        async def start_notify(self, _uuid, callback):
-            self.callbacks.append(callback)
-            if len(self.callbacks) == 2:
-                loop = asyncio.get_running_loop()
-                loop.call_soon(callback, None, bytearray(framed(old)))
-                loop.call_later(0.01, callback, None, bytearray(framed(new)))
-
-    real = sys.modules.get("bleak")
-    sys.modules["bleak"] = types.SimpleNamespace(BleakClient=FakeClient)
-    try:
-        assert await read_result(None, {fingerprint(old)}) == new
-    finally:
-        if real is None:
-            del sys.modules["bleak"]
-        else:
-            sys.modules["bleak"] = real
+    reader = ResultReader({fingerprint(old)})
+    reader.on_frame(None, bytearray(framed(old[:30])))
+    reader.on_frame(None, bytearray(framed(old)))
+    assert not reader.ready.is_set() and reader.received is None
+    assert reader.seen == {"a7/invalid": 1, "a7/repeat": 1}
+    before = time.time_ns() // 1_000_000
+    reader.on_frame(None, bytearray(framed(new)))
+    after = time.time_ns() // 1_000_000
+    reader.on_frame(None, bytearray(framed(new[:31] + bytes(4))))
+    assert reader.ready.is_set() and reader.received is not None
+    payload, received_ms = reader.received
+    assert payload == new and before <= received_ms <= after
 
 
 if __name__ == "__main__":
