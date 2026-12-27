@@ -329,11 +329,12 @@ def flush(queue: Queue, origin: str, token: str) -> None:
 class ResultReader:
     def __init__(self, known: set[str]):
         self.known = known
-        self.result: asyncio.Future[tuple[bytes, int]] = asyncio.get_running_loop().create_future()
+        self.received: tuple[bytes, int] | None = None
+        self.ready = asyncio.Event()
         self.seen: Counter[str] = Counter()
 
     def on_frame(self, _char, data: bytearray) -> None:
-        if self.result.done():
+        if self.ready.is_set():
             return
         received_ms = time.time_ns() // 1_000_000
         payload = decode.frame_payload(bytes(data))
@@ -345,23 +346,25 @@ class ResultReader:
             elif fingerprint(payload) in self.known:
                 self.seen["a7/repeat"] += 1
             else:
-                self.result.set_result((payload, received_ms))
+                self.received = payload, received_ms
+                self.ready.set()
         elif payload[0] != decode.TYPE_WEIGHT:
             self.seen[f"{payload[0]:02x}/{len(payload)}"] += 1
 
 
-async def read_result(device, known: set[str]) -> tuple[bytes, int] | None:
+async def read_result(device, reader: ResultReader) -> None:
     """订阅两个特征，收到首个有效且未见过的 A7 后断开。"""
     from bleak import BleakClient
 
-    reader = ResultReader(known)
     async with BleakClient(device, timeout=20.0) as client:
         for uuid in (FFB2, FFB3):
+            if reader.ready.is_set():
+                break
             await client.start_notify(uuid, reader.on_frame)
         try:
-            return await asyncio.wait_for(reader.result, RESULT_TIMEOUT_S)
+            await asyncio.wait_for(reader.ready.wait(), RESULT_TIMEOUT_S)
         except asyncio.TimeoutError:
-            return None
+            return
         finally:
             if reader.seen:
                 log.info("other frames: %s", dict(reader.seen))
@@ -408,16 +411,19 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
                 # HA 的蓝牙包装类找不到设备时立刻返回、不等满 timeout；不歇一下就是个不让出的死循环，会卡死 HA 的事件循环
                 await asyncio.sleep(1)
                 continue
+            # 已经收到的结果独立于后续订阅和断开连接的成败。
+            reader = ResultReader(set(seen))
             try:
-                result = await read_result(device, set(seen))
-            except Exception as e:  # 秤走开、连接中断、BlueZ 报错：都等下一次上秤
+                await read_result(device, reader)
+            except Exception as e:
                 log.warning("read failed: %s", type(e).__name__)
-                await asyncio.sleep(5)
-                continue
-            if result is None:
+                if reader.received is None:
+                    await asyncio.sleep(5)
+                    continue
+            if reader.received is None:
                 log.info("connected but no result frame")
                 continue
-            payload, received_ms = result
+            payload, received_ms = reader.received
             item = measurement(payload, received_ms, height, birth, sex)
             if item is None:
                 log.warning("unreadable result frame (%d bytes)", len(payload))
@@ -479,12 +485,14 @@ async def _check_read_result(old: bytes, new: bytes) -> None:
     reader = ResultReader({fingerprint(old)})
     reader.on_frame(None, bytearray(framed(old[:30])))
     reader.on_frame(None, bytearray(framed(old)))
-    assert not reader.result.done()
+    assert not reader.ready.is_set() and reader.received is None
     assert reader.seen == {"a7/invalid": 1, "a7/repeat": 1}
     before = time.time_ns() // 1_000_000
     reader.on_frame(None, bytearray(framed(new)))
     after = time.time_ns() // 1_000_000
-    payload, received_ms = reader.result.result()
+    reader.on_frame(None, bytearray(framed(new[:31] + bytes(4))))
+    assert reader.ready.is_set() and reader.received is not None
+    payload, received_ms = reader.received
     assert payload == new and before <= received_ms <= after
 
 
