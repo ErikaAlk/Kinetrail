@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity(), AppActions {
     private var reportAttempt = 0
     private var calendarAttempt = 0
     private var calendarJob: Job? = null
+    private var calendarZone: ZoneId? = null
 
     private val requestPermissions =
         registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
@@ -118,7 +119,8 @@ class MainActivity : ComponentActivity(), AppActions {
      * 选中的日期、展开的卡片、正在弹的删除确认都不动；已经在读或正在删除时不另发（删完自己会重读）。
      */
     private fun refreshRecords() {
-        if (state.screen != Screen.Records || calendarJob?.isActive == true || state.deletingRecord != null) return
+        if (state.screen != Screen.Records || state.deletingRecord != null) return
+        if (calendarJob?.isActive == true && calendarZone == ZoneId.systemDefault()) return
         loadCalendar(state.month, silent = true)
     }
 
@@ -204,6 +206,11 @@ class MainActivity : ComponentActivity(), AppActions {
      */
     private fun loadCalendar(month: YearMonth, silent: Boolean = false) {
         val attempt = ++calendarAttempt
+        val zone = ZoneId.systemDefault()
+        if (calendarZone != zone) {
+            calendarZone = zone
+            showCalendar(month, null)
+        }
         val token = TokenStore.load(prefs)
         if (!silent || token == null) {
             state.calendarLoading = token != null
@@ -212,7 +219,7 @@ class MainActivity : ComponentActivity(), AppActions {
         calendarJob = lifecycleScope.launch {
             if (state.calendarLoadedMonth != month) {
                 val cached = withContext(Dispatchers.IO) {
-                    runCatching { parseCalendar(calendarFile(month).readText()) }.getOrNull()
+                    runCatching { parseCalendar(calendarFile(month).readText(), zone) }.getOrNull()
                 }
                 if (attempt != calendarAttempt) return@launch
                 showCalendar(month, cached)
@@ -222,7 +229,7 @@ class MainActivity : ComponentActivity(), AppActions {
                 state.calendarLoading = true
                 state.calendarError = null
             }
-            val result = runCatching { fetchCalendar(token, month) }
+            val result = runCatching { fetchCalendar(token, month, zone) }
             if (attempt != calendarAttempt) return@launch
             state.calendarLoading = false
             result
