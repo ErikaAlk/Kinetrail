@@ -58,17 +58,18 @@ interface Period {
   startMs: number
   endMs: number
   clipped: boolean
+  period_start: string
+  period_end: string
 }
 
 /** 按日历切周期（周从周一开始），与请求区间 [start,end) 求交；被截断的周期标 partial_period。 */
 export function periods(range: Range, interval: Interval): Period[] {
   const out: Period[] = []
   let cursor = periodStartDate(localDate(range.startMs, range.timezone), interval)
-  for (;;) {
+  let calStart = zonedMidnight(cursor, range.timezone)
+  while (calStart < range.endMs) {
     const next = nextPeriodDate(cursor, interval)
-    const calStart = zonedMidnight(cursor, range.timezone)
     const calEnd = zonedMidnight(next, range.timezone)
-    if (calStart >= range.endMs) break
     const startMs = Math.max(calStart, range.startMs)
     const endMs = Math.min(calEnd, range.endMs)
     if (startMs < endMs) {
@@ -78,9 +79,12 @@ export function periods(range: Range, interval: Interval): Period[] {
         startMs,
         endMs,
         clipped: startMs !== calStart || endMs !== calEnd,
+        period_start: isoInZone(startMs, range.timezone),
+        period_end: isoInZone(endMs, range.timezone),
       })
     }
     cursor = next
+    calStart = calEnd
   }
   return out
 }
@@ -91,13 +95,9 @@ function parseTrendRange(args: { start: string; end: string; timezone?: string; 
   return { interval, range }
 }
 
-const point = (
-  p: { startMs: number; endMs: number },
-  tz: string,
-  rest: Omit<TrendPoint, 'period_start' | 'period_end'>,
-) => ({
-  period_start: isoInZone(p.startMs, tz),
-  period_end: isoInZone(p.endMs, tz),
+const point = (p: Period, rest: Omit<TrendPoint, 'period_start' | 'period_end'>) => ({
+  period_start: p.period_start,
+  period_end: p.period_end,
   ...rest,
 })
 
@@ -136,6 +136,7 @@ export function computeBodyTrend(
   range: Range,
   interval: Interval,
   metrics: readonly BodyMetric[],
+  windows = periods(range, interval),
 ): TrendPoint[] {
   const tz = range.timezone
   // 窗口 [from,to) 内：先按自然日取中位数，再对有数据的日等权平均；缺该指标的测量计入 missing。
@@ -159,14 +160,14 @@ export function computeBodyTrend(
   }
 
   const out: TrendPoint[] = []
-  for (const period of periods(range, interval)) {
+  for (const period of windows) {
     for (const metric of metrics) {
       const unit = BODY_UNITS[metric]
       const flags = period.clipped ? ['partial_period'] : []
       const current = windowStats(metric, period.startMs, period.endMs)
       if (current.days === 0) flags.push('no_data')
       out.push(
-        point(period, tz, {
+        point(period, {
           group_key: 'period',
           metric,
           value: current.value,
@@ -182,7 +183,7 @@ export function computeBodyTrend(
         const from = zonedMidnight(addDays(period.startDate, -6), tz)
         const ma = windowStats(metric, from, period.endMs)
         out.push(
-          point(period, tz, {
+          point(period, {
             group_key: 'ma7',
             metric,
             value: ma.value,
@@ -217,8 +218,8 @@ export function computeBodyTrend(
             ...(prev.value === 0 ? ['previous_zero'] : []),
           ],
         }
-        out.push(point(period, tz, { ...base, group_key: 'pop_change', metric, value: change, unit }))
-        out.push(point(period, tz, { ...base, group_key: 'pop_change_pct', metric, value: pct, unit: '%' }))
+        out.push(point(period, { ...base, group_key: 'pop_change', metric, value: change, unit }))
+        out.push(point(period, { ...base, group_key: 'pop_change_pct', metric, value: pct, unit: '%' }))
       }
     }
   }
@@ -279,14 +280,15 @@ export async function getTrend(args: BodyTrendArgs, ctx: ToolContext): Promise<T
   if (args.cursor) throw new KtError('CURSOR_INVALID')
   const { interval, range } = parseTrendRange(args)
   const metrics = args.metrics ?? BODY_METRICS
-  assertPointBudget(periods(range, interval).length * metrics.length * (interval === 'day' ? 2 : 3))
+  const windows = periods(range, interval)
+  assertPointBudget(windows.length * metrics.length * (interval === 'day' ? 2 : 3))
   const { snap, samples } = await bodySamples(
     ctx,
     lookbackStart(range, interval),
     range.endMs,
     args.profile_ref,
   )
-  const points = computeBodyTrend(samples, range, interval, metrics)
+  const points = computeBodyTrend(samples, range, interval, metrics, windows)
   return {
     data: {
       start: isoInZone(range.startMs, range.timezone),
@@ -357,10 +359,11 @@ export function computeTrainingTrend(
   range: Range,
   interval: Interval,
   includeSeries: boolean,
+  windows = periods(range, interval),
 ): TrendPoint[] {
   const tz = range.timezone
   const out: TrendPoint[] = []
-  for (const period of periods(range, interval)) {
+  for (const period of windows) {
     const inPeriod = items.filter((i) => i.occurredMs >= period.startMs && i.occurredMs < period.endMs)
     const base = period.clipped ? ['partial_period'] : []
     const days = new Set<string>()
@@ -471,7 +474,7 @@ export function computeTrainingTrend(
       flags: string[] = [],
     ) =>
       out.push(
-        point(period, tz, {
+        point(period, {
           group_key: group,
           metric,
           value,
@@ -575,8 +578,9 @@ interface TrainingTrendArgs {
 export async function getTrainingTrend(args: TrainingTrendArgs, ctx: ToolContext): Promise<ToolOutcome> {
   if (args.cursor) throw new KtError('CURSOR_INVALID')
   const { interval, range } = parseTrendRange(args)
+  const windows = periods(range, interval)
   const items = await trainingItems(ctx, range, args)
-  const points = computeTrainingTrend(items, range, interval, true)
+  const points = computeTrainingTrend(items, range, interval, true, windows)
   assertPointBudget(points.length)
   return {
     data: {
@@ -604,8 +608,8 @@ export async function getProgressOverview(
 ): Promise<ToolOutcome> {
   if (args.cursor) throw new KtError('CURSOR_INVALID')
   const { interval, range } = parseTrendRange(args)
-  const count = periods(range, interval).length
-  assertPointBudget(count * (BODY_METRICS.length * (interval === 'day' ? 2 : 3) + 7))
+  const windows = periods(range, interval)
+  assertPointBudget(windows.length * (BODY_METRICS.length * (interval === 'day' ? 2 : 3) + 7))
   const { snap, samples } = await bodySamples(
     ctx,
     lookbackStart(range, interval),
@@ -624,12 +628,12 @@ export async function getProgressOverview(
       body: {
         ...frame,
         formula_version: BODY_FORMULA_VERSION,
-        points: computeBodyTrend(samples, range, interval, BODY_METRICS),
+        points: computeBodyTrend(samples, range, interval, BODY_METRICS, windows),
       },
       training: {
         ...frame,
         formula_version: TRAINING_FORMULA_VERSION,
-        points: computeTrainingTrend(items, range, interval, false),
+        points: computeTrainingTrend(items, range, interval, false, windows),
       },
     },
     stale: snap.stale,
