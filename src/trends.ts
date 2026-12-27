@@ -566,9 +566,11 @@ async function trainingItems(
     `SELECT ev.session_id, ev.occurred_at_ms, ev.entry_json, s.status, s.facility FROM workout_entry_versions ev
      JOIN workout_sessions s ON s.id = ev.session_id
      WHERE ev.owner_id = ?1 AND ev.occurred_at_ms >= ?2 AND ev.occurred_at_ms < ?3 AND ev.state = 'active'
-     AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x WHERE x.entry_id = ev.entry_id)`,
+     AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x WHERE x.entry_id = ev.entry_id)
+     AND (?4 IS NULL OR json_extract(ev.entry_json, '$.exercise_id') = ?4)
+     AND (?5 IS NULL OR json_extract(ev.entry_json, '$.equipment_ref') = ?5)`,
   )
-    .bind(ctx.ownerId, range.startMs, range.endMs)
+    .bind(ctx.ownerId, range.startMs, range.endMs, filters.exercise_id ?? null, filters.equipment_ref ?? null)
     .all<{
       session_id: string
       occurred_at_ms: number
@@ -576,19 +578,13 @@ async function trainingItems(
       status: string
       facility: string | null
     }>()
-  return rows.results
-    .map((r) => ({
-      sessionId: r.session_id,
-      sessionOpen: r.status === 'open',
-      sessionFacility: r.facility,
-      occurredMs: r.occurred_at_ms,
-      entry: readStoredEntry(r.entry_json),
-    }))
-    .filter(
-      (i) =>
-        (!filters.exercise_id || i.entry.exercise_id === filters.exercise_id) &&
-        (!filters.equipment_ref || i.entry.equipment_ref === filters.equipment_ref),
-    )
+  return rows.results.map((r) => ({
+    sessionId: r.session_id,
+    sessionOpen: r.status === 'open',
+    sessionFacility: r.facility,
+    occurredMs: r.occurred_at_ms,
+    entry: readStoredEntry(r.entry_json),
+  }))
 }
 
 interface TrainingTrendArgs {
