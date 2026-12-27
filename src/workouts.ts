@@ -102,19 +102,22 @@ interface SessionRow {
   created_at: number
 }
 
-interface EntryVersionRow {
-  id: string
+interface HistoryEntryRow {
   entry_id: string
-  session_id: string
   version: number
   supersedes_version: number | null
   state: 'active' | 'retracted'
   sequence: number
   occurred_at: string
-  occurred_at_ms: number
-  local_date: string
   raw_text: string
   entry_json: string
+}
+
+interface EntryVersionRow extends HistoryEntryRow {
+  id: string
+  session_id: string
+  occurred_at_ms: number
+  local_date: string
   created_at: number
 }
 
@@ -1182,26 +1185,33 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     const [afterSeq, afterVersion] = entryState
       ? [Number(entryState.key[1]), Number(entryState.key[2])]
       : [-1, -1]
-    const rows = await db
+    const { results: matching } = await db
       .prepare(
-        `SELECT ev.* FROM workout_entry_versions ev WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND ev.created_at <= ?3
+        `SELECT ev.entry_id, ev.version, ev.supersedes_version, ev.state, ev.sequence, ev.occurred_at,
+                ev.raw_text, ev.entry_json
+         FROM workout_entry_versions ev WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND ev.created_at <= ?3
          ${
            args.include_superseded
              ? ''
              : `AND ev.state = 'active' AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x
                 WHERE x.entry_id = ev.entry_id AND x.created_at <= ?3)`
 }
-         AND (ev.sequence, ev.version) > (?4, ?5) ORDER BY ev.sequence, ev.version`,
+         AND (ev.sequence, ev.version) > (?4, ?5)
+         AND (?6 IS NULL OR json_extract(ev.entry_json, '$.exercise_id') = ?6)
+         AND (?7 IS NULL OR json_extract(ev.entry_json, '$.equipment_ref') = ?7)
+         ORDER BY ev.sequence, ev.version LIMIT ?8`,
       )
-      .bind(session.id, ctx.ownerId, asOf, afterSeq, afterVersion)
-      .all<EntryVersionRow>()
-    const matching = rows.results.filter((row) => {
-      const entry = JSON.parse(row.entry_json) as StoredEntry
-      return (
-        (!args.exercise_id || entry.exercise_id === args.exercise_id) &&
-        (!args.equipment_ref || entry.equipment_ref === args.equipment_ref)
+      .bind(
+        session.id,
+        ctx.ownerId,
+        asOf,
+        afterSeq,
+        afterVersion,
+        args.exercise_id ?? null,
+        args.equipment_ref ?? null,
+        entryBudget + 1,
       )
-    })
+      .all<HistoryEntryRow>()
     if ((args.exercise_id || args.equipment_ref) && matching.length === 0) {
       // 被筛掉的会话也要推进游标，否则一页里全不匹配时会返回空列表且没有下一页。
       lastSession = session
@@ -1218,7 +1228,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
       break
     }
     bytesUsed += sessionSize
-    const page: EntryVersionRow[] = []
+    const page: HistoryEntryRow[] = []
     const items = []
     for (const row of matching) {
       if (page.length >= entryBudget) break
