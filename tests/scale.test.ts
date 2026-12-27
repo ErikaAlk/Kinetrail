@@ -207,6 +207,36 @@ describe('体脂秤网关：入库', () => {
     expect(await ingest(old, body(weightOnly(63, T_SCALE)))).toMatchObject({ accepted: 1 })
   })
 
+  it('14 天内超过 500 条时按完整窗口计算中位数', async () => {
+    const owner = crypto.randomUUID()
+    for (let start = 0; start < 501; start += 200) {
+      const groups: IngestPayload['groups'] = Array.from({ length: Math.min(200, 501 - start) }, (_, i) => {
+        const index = start + i
+        const time = T_HC + index * 1000
+        return {
+          origin: 'cn.icomon.fitdayspro',
+          time_ms: time,
+          zone_offset_seconds: 28800,
+          records: [
+            {
+              hc_id: crypto.randomUUID(),
+              type: 'weight',
+              value: index < 251 ? 70 : 76,
+              last_modified_ms: time,
+            },
+          ],
+        }
+      })
+      const payload = { schema_version: '1' as const, groups, deleted_hc_ids: [] }
+      const result = await ingestHealthConnect(env, owner, PROFILE, HC_CUTOVER, payload, deps(noFetch, c.now))
+      expect(result).toMatchObject({ accepted: groups.length })
+    }
+    expect(await ingest(owner, body(weightOnly(76, T_SCALE)))).toMatchObject({
+      accepted: 0,
+      rejected: [{ time_ms: T_SCALE, code: 'SCALE_WEIGHT_OUT_OF_WINDOW' }],
+    })
+  })
+
   it('lease 被占用时 busy，不写入', async () => {
     const owner = crypto.randomUUID()
     await seed(owner, 70.2)

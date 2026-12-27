@@ -168,18 +168,25 @@ async function ownerWeights(
   db: D1Database,
   ownerId: string,
   profileRef: string,
-  beforeSec: number,
+  times: number[],
   nowMs: number,
 ) {
+  if (times.length === 0) return []
+  const fromSec = Math.ceil(Math.min(...times) / 1000) - REFERENCE_DAYS * 86_400
+  const beforeSec = Math.ceil(Math.max(...times) / 1000)
   const { generation } = await readSnapshot(db, ownerId, nowMs)
+  // 覆盖每条待校验帧自己的窗口，另保留窗口之前最近一次称重，供空窗时使用。
+  const visibleWeights = `SELECT v.measured_at AS t, json_extract(v.metrics_json, '$.weight_kg') AS w
+    FROM raw_record_versions v WHERE ${VISIBLE} AND v.owner_id = ?2 AND v.dataset = 'weight'
+    AND v.profile_ref = ?3 AND v.is_deleted = 0 AND json_extract(v.metrics_json, '$.weight_kg') IS NOT NULL`
   const rows = await db
     .prepare(
-      `SELECT v.measured_at AS t, json_extract(v.metrics_json, '$.weight_kg') AS w FROM raw_record_versions v
-       WHERE ${VISIBLE} AND v.owner_id = ?2 AND v.dataset = 'weight' AND v.profile_ref = ?3 AND v.is_deleted = 0
-         AND v.measured_at IS NOT NULL AND v.measured_at < ?4 AND json_extract(v.metrics_json, '$.weight_kg') IS NOT NULL
-       ORDER BY v.measured_at DESC LIMIT 500`,
+      `${visibleWeights} AND v.measured_at >= ?4 AND v.measured_at < ?5
+       UNION ALL
+       SELECT t, w FROM (${visibleWeights} AND v.measured_at < ?4 ORDER BY v.measured_at DESC LIMIT 1)
+       ORDER BY t DESC`,
     )
-    .bind(generation, ownerId, profileRef, beforeSec)
+    .bind(generation, ownerId, profileRef, fromSec, beforeSec)
     .all<{ t: number; w: number }>()
   return rows.results
 }
@@ -292,8 +299,10 @@ export async function ingestScale(
       .bind(ownerId, profileRef, JSON.stringify(keys))
       .all<{ key: string }>()
     const existing = new Set(stored.results.map((r) => r.key))
-    const latest = Math.max(...[...incoming.values()].map(({ item }) => item.time_ms))
-    const weights = await ownerWeights(db, ownerId, profileRef, Math.ceil(latest / 1000), nowMs)
+    const times = [...incoming]
+      .filter(([key]) => !deleted.has(key) && !existing.has(key))
+      .map(([, { item }]) => item.time_ms)
+    const weights = await ownerWeights(db, ownerId, profileRef, times, nowMs)
 
     const records: PreparedRecord[] = []
     for (const [key, { item, frame }] of incoming) {
