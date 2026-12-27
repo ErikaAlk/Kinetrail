@@ -460,6 +460,32 @@ export async function profileMatches(db: D1Database, ownerId: string, profileRef
   return !row?.any_profile || Boolean(row.hit)
 }
 
+export function applyDeletions(
+  stored: Map<string, HcGroup>,
+  next: Map<string, HcGroup>,
+  deletedIds: string[],
+): number {
+  if (!deletedIds.length) return 0
+  const requested = new Set(deletedIds)
+  const matched = new Set<string>()
+  // 同批合并结果优先。旧数据可能重复使用同一标识，逐组移动全部匹配记录。
+  for (const [key, group] of new Map([...stored, ...next])) {
+    for (const r of group.deleted_records) if (requested.has(r.hc_id)) matched.add(r.hc_id)
+    const removed = group.records.filter((r) => requested.has(r.hc_id))
+    if (!removed.length) continue
+    for (const r of removed) matched.add(r.hc_id)
+    next.set(
+      key,
+      canonical({
+        ...group,
+        records: group.records.filter((r) => !requested.has(r.hc_id)),
+        deleted_records: [...group.deleted_records, ...removed],
+      }),
+    )
+  }
+  return matched.size
+}
+
 export async function ingestHealthConnect(
   env: Env,
   ownerId: string,
@@ -551,27 +577,8 @@ export async function ingestHealthConnect(
       if (typeof merged === 'string') result.rejected.push({ time_ms: g.time_ms, code: merged })
       else next.set(key, merged)
     }
-    for (const id of deletedIds) {
-      const hit = [...next.entries(), ...stored.entries()].find(([, g]) =>
-        [...g.records, ...g.deleted_records].some((r) => r.hc_id === id),
-      )
-      if (!hit) {
-        result.deletions_unmatched++
-        continue
-      }
-      result.deletions_matched++
-      const [key, group] = hit
-      const record = group.records.find((r) => r.hc_id === id)
-      if (!record) continue // 已经删过
-      next.set(
-        key,
-        canonical({
-          ...group,
-          records: group.records.filter((r) => r.hc_id !== id),
-          deleted_records: [...group.deleted_records, record],
-        }),
-      )
-    }
+    result.deletions_matched = applyDeletions(stored, next, deletedIds)
+    result.deletions_unmatched = deletedIds.length - result.deletions_matched
     // 报告在合并与删除之后处理：同一请求里新到的称重可以挂报告，已删的称重不能。
     for (const report of reports.values()) {
       const attached = attachReport(new Map([...stored, ...next]).values(), report)

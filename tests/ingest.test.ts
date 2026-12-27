@@ -2,7 +2,9 @@ import { env } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWorker } from '../src/index'
 import {
+  applyDeletions,
   attachReport,
+  type HcGroup,
   type HcRecord,
   heightCm,
   INGEST_PATH,
@@ -194,6 +196,24 @@ describe('Health Connect 推送：合并与发布', () => {
       expect(result).toMatchObject({ accepted: 0, rejected: [{ code: 'HC_GROUP_CONFLICT' }] })
     }
     expect(await versionCount(owner)).toBe(2)
+  })
+
+  it('历史重复标识的删除覆盖所有匹配组，保留每条原值并按标识计数', () => {
+    const make = (time: number, records: HcRecord[]): HcGroup => ({
+      ...group(time, records),
+      source: 'health_connect',
+      deleted_records: [],
+    })
+    const stored = new Map([
+      ['a', make(T1, [rec(1, 'weight', 70), rec(1, 'body_fat', 20)])],
+      ['b', make(T1 + 1000, [rec(1, 'weight', 71), rec(2, 'bone_mass', 3)])],
+    ])
+    const next = new Map<string, HcGroup>()
+    expect(applyDeletions(stored, next, [uuid(1), uuid(404)])).toBe(1)
+    expect(next.get('a')?.deleted_records).toEqual([rec(1, 'body_fat', 20), rec(1, 'weight', 70)])
+    expect(next.get('a')?.records).toEqual([])
+    expect(next.get('b')?.deleted_records).toEqual([rec(1, 'weight', 71)])
+    expect(next.get('b')?.records).toEqual([rec(2, 'bone_mass', 3)])
   })
 
   it('删除：只移出对应记录，删体重即整次作废；已删 id 不再接收，未知 id 只计数', async () => {
