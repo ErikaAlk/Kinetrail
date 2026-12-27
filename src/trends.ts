@@ -311,15 +311,25 @@ export interface TrainingEntry {
 
 const normalizeName = (text: string) => text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
 
+function seriesField(value: string): string {
+  return value
+    .replaceAll('%', '%25')
+    .replaceAll('|', '%7C')
+    .replace(/^unknown_(?=facility$|equipment@)/, 'unknown%5F')
+}
+
 /** 力量序列键：动作 + 场馆 + 器械 + 负重口径。器械未知时附会话 ID，绝不把未知器械合并成同一条曲线。 */
 export function seriesKey(item: TrainingEntry, basis: string): { key: string; flags: string[] } {
   const e = item.entry
   const exercise = e.exercise_id ?? normalizeName(e.exercise_name_raw)
-  const facility = e.facility ?? item.sessionFacility ?? 'unknown_facility'
+  const facilityKnown = e.facility ?? item.sessionFacility
+  const facility = facilityKnown ?? 'unknown_facility'
   const equipmentKnown = e.equipment_ref ?? (e.equipment_label ? normalizeName(e.equipment_label) : null)
   const equipment = equipmentKnown ?? `unknown_equipment@${item.sessionId}`
   const flags = equipmentKnown ? [] : ['equipment_unknown_not_comparable']
-  const key = `series:${exercise}|${facility}|${equipment}|${basis}`
+  const place = facilityKnown == null ? facility : seriesField(facility)
+  const device = equipmentKnown == null ? equipment : seriesField(equipment)
+  const key = `series:${seriesField(exercise)}|${place}|${device}|${basis}`
   if (key.length <= 128) return { key, flags }
   // 超长时用完整键的 64 位哈希，绝不截断（截断会把尾部的器械/会话丢掉、把不同序列合并）；可读部分放进标记。
   const label = (name: string, value: string) => `${name}:${value}`.slice(0, 128)

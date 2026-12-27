@@ -237,6 +237,29 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     for (const p of completed) expect(p.quality_flags).not.toContain('provisional_session')
   })
 
+  it('序列字段内的竖线、百分号和未知器械占位符各自独立', () => {
+    const make = (facility: string, equipment_label?: string) =>
+      entry('s1', '2026-09-14T10:00:00Z', {
+        exercise_name_raw: '划船',
+        category: 'strength',
+        facility,
+        equipment_label,
+        sets: [{ load_value: 20, load_unit: 'kg', reps: 8 }],
+      })
+    const records = [
+      make('场馆|东区', '一号'),
+      make('场馆', '东区｜一号'),
+      make('场馆%7C东区', '一号'),
+      make('场馆'),
+      make('场馆', 'unknown_equipment@s1'),
+    ]
+    const sets = computeTrainingTrend(records, range, 'week', true).filter(
+      (p) => p.metric === 'working_sets' && p.group_key !== 'all',
+    )
+    expect(sets).toHaveLength(records.length)
+    expect(sets.every((s) => s.value === 1)).toBe(true)
+  })
+
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {
     const a = find(points, 'series:高位下拉|健身房|器械a|unspecified', 'e1rm_epley_kg')
     expect(a.value).toBe(60) // 12 次不估算，10 次：45×(1+10/30)
