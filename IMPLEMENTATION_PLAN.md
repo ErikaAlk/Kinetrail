@@ -110,7 +110,7 @@ D1 的最终事务必须在 workerd 和云端各测试一次。事务以约束�
 
 选定域名/平台账户后配置 Access OIDC 与独立 MCP OAuth Provider，创建本人 `(issuer,sub)` 绑定。此阶段不需要把任何 FitDays token 交给模型。
 
-验收：metadata、S256 正/错误 verifier、授权码重放、过期、错误 issuer/audience、撤销、refresh downscope、scope step-up、无效 client/redirect、CIMD SSRF 边界、CSRF/state/nonce、拒绝 consent、rate limit。代理/CDN/平台日志不能记录 token URL/query/body/headers。复制实际 ChatGPT callback 后检查成功与错误的 iss，一致才宣告 RFC 9207 支持。
+验收：metadata、S256 正/错误 verifier、授权码重放、过期、错误 issuer/audience、撤销、refresh downscope、scope step-up、无效 client/redirect、动态注册准入与回调地址白名单、CSRF/state/nonce、拒绝 consent、rate limit。代理/CDN/平台日志不能记录 token URL/query/body/headers。复制实际 ChatGPT callback 后检查成功与错误的 iss，一致才宣告 RFC 9207 支持。
 
 public read endpoint 仍需 OAuth；静态 API key、client credentials 不作为用户授权替代。若不发 UI，不添加多余 CORS；实际 Browser Inspector 所需 allow/expose headers 最小化。匿名 `/mcp` 返回 401 JSON/challenge，不是 HTML 登录墙。
 

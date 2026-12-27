@@ -25,7 +25,7 @@
 
 | 组件 | 内容 | 注意 |
 | --- | --- | --- |
-| Worker `kinetrail` | `/mcp`、OAuth 端点、`/authorize` `/callback` `/consent`、`/healthz`、`/ingest/health-connect`（设备令牌，见第 9 节）、`/app/calendar`（第 10 节）、`/ingest/scale`（网关令牌，第 11 节）、`/app/measurements/delete`（第 12 节）、定时调度（DO alarm，cron 备用） | `observability.logs.invocation_logs=false`，不记录请求 URL |
+| Worker `kinetrail` | `/mcp`、OAuth 端点（`/authorize` `/callback` `/consent` `/oauth/token` `/oauth/register`）、`/healthz`、`/ingest/health-connect`（设备令牌，见第 9 节）、`/app/calendar`（第 10 节）、`/ingest/scale`（网关令牌，第 11 节）、`/app/measurements/delete`（第 12 节）、定时调度（DO alarm，cron 备用） | `observability.logs.invocation_logs=false`，不记录请求 URL |
 | D1 `kinetrail` | 测量 raw 版本与索引、同步批次、训练事件/版本/收据、一次性授权状态、限流计数 | 事实表有禁止删除/改写触发器 |
 | KV `OAUTH_KV` | 仅 OAuth Provider 的 client/grant/token | 不存 FitDays 凭据、不存训练事实 |
 | Secrets | `FITDAYS_LOGIN` `FITDAYS_PASSWORD` `FITDAYS_REGION` `ACCESS_CLIENT_SECRET` `CURSOR_SIGNING_KEY` `HC_INGEST_TOKEN_SHA256` `SCALE_INGEST_TOKEN_SHA256` | 只用 `wrangler secret put -c wrangler.local.jsonc`，不写 `.env`/`.dev.vars`、不放命令参数 |
@@ -116,14 +116,14 @@ npx wrangler deploy -c wrangler.local.jsonc
 
 迁移命令会应用 `migrations/` 下所有还没应用的迁移（目前是 `0001_init.sql`、`0002_session_calories.sql`）。Durable Object `SyncScheduler` 随部署自动创建，不用手动操作。
 
-冒烟：`<PUBLIC_ORIGIN>/healthz` 返回 `{"status":"alive"}`；匿名 `POST /mcp` 返回 401 且带 `resource_metadata`；`/.well-known/oauth-authorization-server` 只列 `S256`。
+冒烟：`<PUBLIC_ORIGIN>/healthz` 返回 `{"status":"alive"}`；匿名 `POST /mcp` 返回 401 且带 `resource_metadata`；`/.well-known/oauth-authorization-server` 只列 `S256`，带 `registration_endpoint`，`client_id_metadata_document_supported` 为 `false`。
 
 ### 2.7 连接 ChatGPT，绑定本人身份
 
 ChatGPT 的菜单名称按 OpenAI 文档 [Connect and test your plugin](https://developers.openai.com/plugins/deploy/connect-chatgpt) 写（2026-09-17 核对），界面改版时以文档为准。
 
 1. **打开 Developer mode**：ChatGPT → Settings → Security and login → 打开 Developer mode。普通个人账户自己就能打开。Business、Enterprise 工作区要看工作区策略，管理员没有放开时个人设置里没有这个开关，需要找管理员。
-2. **添加插件**：打开 [chatgpt.com/plugins](https://chatgpt.com/plugins) → 加号 → 填名字（比如 Kinetrail）和描述 → Connection 选 Public endpoint，URL 填 `<PUBLIC_ORIGIN>/mcp` → 创建。要选认证方式时选 OAuth。Kinetrail 用 CIMD 识别客户端（`src/index.ts` 的 `clientIdMetadataDocumentEnabled`），不需要预先注册客户端。
+2. **添加插件**：打开 [chatgpt.com/plugins](https://chatgpt.com/plugins) → 加号 → 填名字（比如 Kinetrail）和描述 → Connection 选 Public endpoint，URL 填 `<PUBLIC_ORIGIN>/mcp` → 创建。要选认证方式时选 OAuth。ChatGPT 的客户端身份由 `src/clients.ts` 静态登记（`client_id` 是它的元数据文档 URL），由 Worker 在 `/authorize`、`/oauth/token` 前写入 KV；其他客户端走 `/oauth/register` 动态注册，回调地址只允许 `chatgpt.com`。不打开 CIMD 的原因见第 4 节。
 3. **第一次登录，拿到 sub**：ChatGPT 会跳到 Cloudflare Access 登录。因为 `OWNER_OIDC_SUB` 还是空的，登录后页面显示「Kinetrail 尚未绑定本人身份」和当前登录身份的 sub，这时不会签发任何授权。确认是自己登录的，把这个 sub 填进 `wrangler.local.jsonc` 的 `OWNER_OIDC_SUB`，再 `npx wrangler deploy -c wrangler.local.jsonc`。以后要一直用同一个登录方式和邮箱，换邮箱登录得到的 sub 不同。
 4. **正式授权**：回 ChatGPT 重新连接，再登录一次，出现「授权连接 Kinetrail」页面：
    - 核对「授权后将跳转到」是 ChatGPT 的地址。「客户端自报名称」谁都能填，只作参考。
@@ -142,6 +142,7 @@ ChatGPT 的菜单名称按 OpenAI 文档 [Connect and test your plugin](https://
 | Kinetrail 尚未绑定本人身份（403） | `OWNER_OIDC_SUB` 为空 | 按第 3 步绑定 |
 | 当前登录的身份无权连接 Kinetrail（403） | 登录身份的 sub 和 `OWNER_OIDC_SUB` 不同，常见原因是换了邮箱 | 用绑定时的邮箱登录，或按第 3 步重新绑定 |
 | 授权请求无效或已过期 / 授权会话无效或已过期（400） | 登录超过 10 分钟没完成、授权页停留超过 5 分钟，或浏览器丢了 cookie | 回 ChatGPT 重新连接 |
+| 客户端或回调地址无效（400） | Provider 解析授权请求失败：客户端身份查不到，或回调地址与登记值不一致 | 看第 4 节「客户端身份」；改了 `src/clients.ts` 里的回调地址后要重新部署 |
 | 请求过于频繁（429） | `/authorize` 每个 IP 每分钟 10 次 | 等一分钟再试 |
 
 ### 2.8 手机 App
@@ -189,6 +190,18 @@ npx wrangler d1 execute kinetrail --remote --command "SELECT dataset, path, valu
 3. 发布：先 `npx wrangler d1 migrations apply kinetrail --remote -c wrangler.local.jsonc`，再 `npx wrangler deploy -c wrangler.local.jsonc`。改了 MCP 工具的参数或说明时，部署后要让 ChatGPT 重新拿工具定义：本账户在 ChatGPT Business 工作区，工具定义在连接时冻结，插件设置里点 Refresh 再开新对话**不生效**，必须在 ChatGPT 里删除 Kinetrail、重新添加并走一遍 Access 授权，然后开新对话。2026-09-16 部署了 `calories_kcal` 后模型一直看不到它，先把手表消耗写进备注；2026-09-17 点 Refresh、开新对话后仍然不传，重新连接后才写进去。重新连接只动 ChatGPT 侧的连接，服务端数据不受影响。判断有没有生效只能看结果：查 D1 里新字段是否写进去。
 4. 回滚代码：`npx wrangler versions list -c wrangler.local.jsonc` → `npx wrangler rollback <version-id> -c wrangler.local.jsonc`。迁移不可自动回滚，所以新代码必须兼容旧 schema，旧代码必须能忽略新增列。
 5. 依赖版本全部固定（`.npmrc save-exact`），升级后必须重跑 `npm audit` 与全部测试；OAuth Provider 升级前核对 `unwrapToken` 语义与发现文档。
+
+### 客户端身份（CIMD 关闭的原因）
+
+2026-10-25 起不再让 Worker 抓 ChatGPT 的客户端元数据文档（`https://chatgpt.com/oauth/client.json`）。Cloudflare 运行时会强制给 Worker 的子请求加 `Cf-Worker` 头，代码里删不掉、改不了；chatgpt.com 对这个头直接返回 403（页面提示 Unable to load site），同一出口 IP 上用 curl 或 Node 请求同一个 URL 都是 200。CIMD 解析因此必然失败，`/authorize` 只能回「客户端或回调地址无效」。
+
+现在的做法：
+
+- `src/clients.ts` 里静态登记 ChatGPT 客户端，键为 `client:https://chatgpt.com/oauth/client.json`。Worker 在处理 `/authorize` 与 `/oauth/token` 前检查 KV，缺失时创建，配置变化时更新并保留首次登记时间。记录形状必须与安装的 Provider 版本一致，升级 Provider 后重新核对。
+- 其余客户端走 `/oauth/register`（RFC 7591 动态注册），`registrationPolicy` 只接受 `https://*.chatgpt.com` 的回调地址，注册的客户端不设过期时间。
+- 排查顺序：`curl -s -X POST <PUBLIC_ORIGIN>/oauth/token -d 'grant_type=authorization_code&code=x&client_id=https%3A%2F%2Fchatgpt.com%2Foauth%2Fclient.json'` 返回 `invalid_client` 说明客户端记录没写进 KV；返回别的错误说明记录已在，问题在别处。
+
+OpenAI 改掉 ChatGPT 的回调地址时，改 `src/clients.ts` 的 `CHATGPT_REDIRECT_URI` 并重新部署；回调地址不对时页面同样只显示「客户端或回调地址无效」。
 
 ## 5. 备份与恢复
 
@@ -251,7 +264,7 @@ npx wrangler d1 execute kinetrail-restore --remote --file scripts/verify-restore
 | 推送 HTTP 503 `not_configured` / `busy` | 缺 `HC_ACCEPT_AFTER`/`HC_PROFILE_REF` 变量，或 `HC_PROFILE_REF` 不在库里已有成员中（日志 `status:"profile_mismatch"`）；`busy` 为 lease 被占用 | 核对变量后部署；`busy` 稍后再同步即可 |
 | 推送 200 但 `rejected` 非空 | 逐组拒绝：`HC_BEFORE_CUTOVER`、`HC_FUTURE_TIME`、`HC_VALUE_OUT_OF_RANGE`、`HC_DUPLICATE_TYPE`、`HC_DUPLICATE_GROUP`、`HC_GROUP_WITHOUT_WEIGHT`、`HC_GROUP_CONFLICT` | 截断点之前的历史被拒是预期；`HC_VALUE_OUT_OF_RANGE` 只针对体重（其他指标越界只是索引为 null）。`HC_GROUP_CONFLICT` 表示同一时刻的已存值与手机不一致，正常数据不会出现：App 会停止推进同步进度。轮换令牌只能阻止继续写入，冲突本身来自库里已有的组，按第 9 节“冲突处理”清理后才能恢复 |
 | `SYNC_IN_PROGRESS` | 已有任务或处于冷却（增量 60 秒、全量 24 小时） | 按 `retry_after_seconds` 等待 |
-| `RATE_LIMITED` / HTTP 429 | `/mcp` 每 owner 120 次 HTTP 请求/分（含 tools/list 等）；工具读 60/分、写 20/分；`/authorize` 10/分/IP、token 20/分 | 等待；异常增长时检查是否有脚本循环调用 |
+| `RATE_LIMITED` / HTTP 429 | `/mcp` 每 owner 120 次 HTTP 请求/分（含 tools/list 等）；工具读 60/分、写 20/分；`/authorize` 10/分/IP、token 20/分、`/oauth/register` 10/分/IP | 等待；异常增长时检查是否有脚本循环调用 |
 | `REVISION_CONFLICT` | 会话已被其他写入推进 | 先 `get_open_workout_sessions` 读回 revision，确认内容后用**新**幂等键重写 |
 | `COMMIT_STATUS_UNKNOWN` | 提交结果无法确认 | 用同一个 `idempotency_key` 调 `get_write_receipt`，或原样重试；不要换键 |
 | `NEEDS_CLARIFICATION` | 原话含计划/建议/假设/否定/他人等表达 | 先向用户确认已完成，再用确认后的原话记录 |
@@ -377,3 +390,4 @@ npx wrangler d1 execute kinetrail --remote --command "SELECT id, state, counts_j
 | 2026-09-17 | G2 云端容量/D1 事务/云端恢复 | 通过（用户确认已验证） |
 | 2026-09-22 | 体脂秤网关与物理删除上线（PR #32、#33）：线上 D1 应用 0003 前记了 Time Travel 书签（`ops.local.md`）；迁移后两个禁止删除触发器含 `purge_authorizations`、禁止改写触发器仍在、授权表与墓碑为 0、原有 167 条记录 / 177 个已发布版本不变。写入 `SCALE_INGEST_TOKEN_SHA256`，`SCALE_ACCEPT_AFTER=2026-09-22T19:54:00+08:00`，部署 `925fc661`。冒烟：`/healthz` 200；网关入口与删除入口无令牌 401、GET 404；网关令牌发空请求 200 零计数、坏请求 400 | 通过 |
 | 2026-09-22 | 网关真机端到端（T6，BlueZ）：用户上秤后网关连上秤、拿到 A7（无分片，另有一帧用途未知的 `AA`/29 字节），WLA37 算出全部指标，入库为 `ble:p3:` 记录（`content_hash`，10 个阻抗，inputs 年龄 19 / 身高 164），读数与前几天 FitDays+ 同一水平。发现并修复：`DynamicUser` 连不上系统 D-Bus（改固定用户）；IPv6 不通让推送晚一分钟、且推送阻塞期间不扫描蓝牙（改为先连 IPv4、推送挪到后台线程，推送耗时 61 秒 → 0.8 秒） | 通过；手机 0.8.0 安装与删除真机操作待手机连回电脑 |
+| 2026-10-25 | ChatGPT 重新连接失败（授权页「客户端或回调地址无效」）：定根因是 Worker 抓 `chatgpt.com/oauth/client.json` 被 `Cf-Worker` 头拦成 403（生产 `/oauth/token` 对该 client_id 回 `invalid_client`）。改为关闭 CIMD、`src/clients.ts` 静态登记 ChatGPT 客户端 + `/oauth/register` 受限动态注册，部署 `7109d549`。冒烟：AS 元数据带 `registration_endpoint`、`client_id_metadata_document_supported=false`；用 ChatGPT 的 client_id 请求 `/authorize` 直接 302 到 Access 登录页；`/oauth/register` 提交非信任回调回 `invalid_redirect_uri` 400 | 通过 |

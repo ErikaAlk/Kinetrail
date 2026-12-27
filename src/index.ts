@@ -5,6 +5,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { OAuthProvider, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider'
 import { handleAuthRoutes, purgeAuthPending } from './auth'
 import { CALENDAR_PATH, handleCalendar } from './calendar'
+import { ensureStaticClients, REGISTER_PATH, registrationPolicy } from './clients'
 import { handleIngest, INGEST_PATH } from './ingest'
 import { buildRegistry, type Deps, handleMcpRequest, resourceMetadataUrl, resourceUrl } from './mcp'
 import { DELETE_PATH, handleDelete } from './purge'
@@ -27,7 +28,13 @@ export function providerOptions(
     refreshTokenTTL: 30 * 24 * 3600,
     allowPlainPKCE: false,
     allowImplicitFlow: false,
-    clientIdMetadataDocumentEnabled: true,
+    // CIMD 关闭：Worker 抓取 chatgpt.com/oauth/client.json 会被 Cf-Worker 头拦成 403。
+    // ChatGPT 的客户端在 src/clients.ts 里静态登记，其余客户端走受限的动态注册。
+    clientIdMetadataDocumentEnabled: false,
+    clientRegistrationEndpoint: REGISTER_PATH,
+    clientRegistrationCallback: registrationPolicy,
+    // 注册的客户端不自动过期；刷新令牌会一直续期，客户端记录过期会让授权突然断掉。
+    clientRegistrationTTL: undefined,
     scopesSupported: ['body:read', 'body:sync', 'workout:read', 'workout:write'],
     resourceMetadata: {
       resource: resourceUrl(env),
@@ -124,11 +131,17 @@ export function createWorker(deps: Deps) {
             }),
         )
       }
+      // 静态客户端必须先于 Provider 的查询落到 KV；正常只有一个 KV 读，缺失时才写一次。
+      if (url.pathname === '/authorize' || url.pathname === '/oauth/token') {
+        await ensureStaticClients(env.OAUTH_KV, deps.now())
+      }
       try {
         if (url.pathname === '/oauth/token' && request.method === 'POST') {
           const form = await request.clone().formData()
           const client = String(form.get('client_id') ?? 'unknown').slice(0, 256)
           await consumeRateLimit(env.DB, `token:${client}:${clientIp(request)}`, 20, 60, deps.now())
+        } else if (url.pathname === REGISTER_PATH && request.method === 'POST') {
+          await consumeRateLimit(env.DB, `register:${clientIp(request)}`, 10, 60, deps.now())
         }
       } catch (error) {
         if (error instanceof KtError && error.code === 'RATE_LIMITED') {
