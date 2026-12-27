@@ -171,6 +171,28 @@ describe('训练事实：开始、多轮追加、逐组与有氧', () => {
     expect(readStoredEntry(previous)).toEqual(entry)
   })
 
+  it('直接填写的距离换算溢出时，历史补算和趋势都保留缺失状态', async () => {
+    const { ctx } = setup()
+    await record(ctx, {
+      raw_text: '完成跑步',
+      entries: [
+        {
+          ...treadmill,
+          sets: [{ distance_value: 1e308, distance_unit: 'km', speed_original: { value: 1, unit: 'm/s' } }],
+        },
+      ],
+    })
+    const [workout] = await history(ctx)
+    const set = workout.entries[0].entry.normalized_sets[0]
+    expect(set.distance_m).toBeNull()
+    expect(set.speed_mps).toBe(1)
+    expect(set.quality_flags).toContain('unit_conversion_out_of_range')
+    const trend = (await getTrainingTrend({ ...RANGE, interval: 'week' }, ctx)).data as Loose
+    expect(trend.points.filter((p: Loose) => p.metric === 'cardio_distance_m')).toContainEqual(
+      expect.objectContaining({ value: null, samples: 0, missing_count: 1 }),
+    )
+  })
+
   it('辅助负重保留负号原文，空白、负值和换算溢出不作为有效测量', async () => {
     const { ctx } = setup()
     const sets = [

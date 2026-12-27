@@ -168,7 +168,7 @@ amend 必须提供稳定 entry_id、session_id、expected_revision、修正原�
 | 字段 | 原值与标准化 |
 | --- | --- |
 | load_value/load_unit | kg/lb；kg = lb × 0.45359237，最终展示才舍入 |
-| distance_value/distance_unit | m/km/mi；m = km ×1000 或 mi ×1609.344 |
+| distance_value/distance_unit | m/km/mi；m = km ×1000 或 mi ×1609.344，换算溢出时标准值为空并标记 unit_conversion_out_of_range |
 | duration_seconds | 非负整数；缺失不以“当前时间减开始时间”推断已运动 |
 | reps | 非负整数；0 可表示失败尝试，不计有效次数 |
 | set_type | warmup/working/drop/failure/other；未知留空，统计单列 |

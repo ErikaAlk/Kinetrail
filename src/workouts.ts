@@ -241,7 +241,12 @@ export function normalizeEntry(entry: EntryInput): StoredEntry {
       table: Record<string, number>,
       unknownFlag: string,
     ) => {
-      if (value !== undefined && unit !== undefined) return value * (table[unit] ?? Number.NaN)
+      if (value !== undefined && unit !== undefined) {
+        const converted = value * (table[unit] ?? Number.NaN)
+        if (Number.isFinite(converted) && converted >= 0) return converted
+        flags.add('unit_conversion_out_of_range')
+        return null
+      }
       const converted = convertOriginal(original, table)
       if (converted.flag) flags.add(converted.flag === 'unknown_original_unit' ? unknownFlag : converted.flag)
       return converted.value
