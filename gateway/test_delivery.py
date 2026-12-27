@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gateway import Queue, acknowledge, fingerprint
+from gateway import Queue, acknowledge, fingerprint, handle_failure
 
 
 class DeliveryTest(unittest.TestCase):
@@ -73,6 +73,26 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.queue.enqueue(arrival, self.seen)
         self.assertEqual(Queue(self.path).items, self.batch + [arrival])
+
+    def test_unknown_bad_request_keeps_whole_batch(self):
+        self.assertIsNone(handle_failure(self.queue, self.batch, 400, {}))
+        self.assertEqual(Queue(self.path).items, self.batch)
+
+    def test_oversize_splits_odd_batch_without_removing_items(self):
+        self.queue.enqueue({"time_ms": 30, "a7_hex": "a703"}, self.seen)
+        batch = self.queue.head(3)
+        self.assertEqual(handle_failure(self.queue, batch, 413, {"error": "payload_too_large"}), [1, 2])
+        self.assertEqual(Queue(self.path).items, batch)
+
+    def test_split_rejection_preserves_failed_item_and_delivers_neighbor(self):
+        result = {"error": "invalid_payload"}
+        self.assertEqual(handle_failure(self.queue, self.batch, 400, result), [1, 1])
+        self.assertEqual(Queue(self.path).items, self.batch)
+        self.assertEqual(handle_failure(self.queue, self.queue.head(1), 400, result), [])
+        self.assertEqual(self.queue.head(1), self.batch[1:])
+        receipt = {"accepted": 0, "unchanged": 1, "rejected": []}
+        self.assertTrue(acknowledge(self.queue, self.queue.head(1), receipt))
+        self.assertEqual(Queue(self.path).items, self.batch[:1])
 
 
 if __name__ == "__main__":

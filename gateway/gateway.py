@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -169,6 +169,14 @@ class Queue:
         with self.lock:
             self.closed = True
 
+    def defer_first(self) -> None:
+        with self.lock:
+            if self.closed or len(self.items) <= 1:
+                return
+            pending = self.items[1:] + self.items[:1]
+            save_json(self.path, pending)
+            self.items = pending
+
     def drop_first(self, count: int) -> bool:
         # 按位置删刚发出去的那一批：不同称重可能同一毫秒（时钟回拨），按时间删会连没发的一起删掉
         with self.lock:
@@ -267,10 +275,29 @@ def acknowledge(queue: Queue, batch: list[dict], result: dict) -> bool:
     return queue.drop_first(len(batch))
 
 
+def handle_failure(queue: Queue, batch: list[dict], status: int, result: object) -> list[int] | None:
+    error = result.get("error") if isinstance(result, dict) else None
+    if (status, error) not in ((400, "invalid_payload"), (413, "payload_too_large")):
+        reason = f" {error}" if status == 503 and error in ("not_configured", "busy") else ""
+        log.warning("push failed: HTTP %d%s, %d pending", status, reason, len(queue.items))
+        return None
+    if len(batch) > 1:
+        middle = len(batch) // 2
+        return [middle, len(batch) - middle]
+    queue.defer_first()
+    log.warning("single measurement deferred: HTTP %d, %d pending", status, len(queue.items))
+    return []
+
+
 def flush(queue: Queue, origin: str, token: str) -> None:
-    """推送队列。200 时每一项都有了结果（写入、未变或拒绝），全部移出；
-    400 是请求本身不对，重试也不会好，丢掉这批并记一行；其余（网络、401、429、5xx）留着下次再推。"""
-    while batch := queue.head(MAX_PER_REQUEST):
+    """只处理本轮开始时的记录。异常单项移至队尾，下一轮再试。"""
+    remaining = len(queue.items)
+    sizes = deque()
+    while remaining:
+        size = sizes.popleft() if sizes else min(remaining, MAX_PER_REQUEST)
+        batch = queue.head(size)
+        if not batch:
+            return
         try:
             status, result = post(origin, token, batch)
         except (urllib.error.URLError, OSError, ValueError) as e:
@@ -279,13 +306,14 @@ def flush(queue: Queue, origin: str, token: str) -> None:
         if status == 200:
             if not acknowledge(queue, batch, result):
                 return
-            continue
-        elif status == 400:
-            log.error("server rejected the request format (%s), dropping %d", result.get("error"), len(batch))
         else:
-            log.warning("push failed: HTTP %d %s, %d pending", status, result.get("error", ""), len(queue.items))
-            return
-        queue.drop_first(len(batch))
+            split = handle_failure(queue, batch, status, result)
+            if split is None:
+                return
+            if split:
+                sizes.extendleft(reversed(split))
+                continue
+        remaining -= len(batch)
 
 
 async def read_result(device, known: set[str]) -> bytes | None:

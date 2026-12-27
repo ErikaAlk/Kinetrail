@@ -96,5 +96,6 @@ HA 的包装类有两点和原生 bleak 不同：`find_device_by_address` 只查
 | `rejected=['SCALE_NO_REFERENCE']` | 库里还没有本人的任何称重，窗口没有参考，网关的称重全部不收。新部署要先在 `SCALE_ACCEPT_AFTER` 之前经 Health Connect 推一次本人的称重 |
 | `push failed: HTTP 401` | 令牌不对；改好配置后重启网关（`systemctl restart kinetrail-gateway`，或重启 HA），队列里的会重推 |
 | `incomplete push receipt` | 回执字段不完整、总数不符或拒绝时间与请求不匹配。网关保留整批记录并重试，服务端按帧去重。 |
+| `single measurement deferred` | 服务端明确报告格式错误或请求过大时，网关把批次分半重试。单条仍失败时移到队尾，下轮重试，其他记录继续推送。持续出现时核对网关与服务端的请求格式。 |
 | `push failed: HTTP 404` | 服务端没设 `SCALE_INGEST_TOKEN_SHA256`，或还没部署网关入口 |
 | `push failed: HTTP 503 not_configured` | `SCALE_ACCEPT_AFTER` 没设或格式不对 |
