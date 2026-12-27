@@ -254,7 +254,7 @@ amend 必须提供稳定 entry_id、session_id、expected_revision、修正原�
 
 **raw 与索引**：raw 为规范化整组（记录按类型、hc_id 码点排序，保留 HC 返回的 double 原值与 `last_modified_ms`、已删 id 列表）。索引 `weight_kg`、`body_fat_pct`、`bone_mass_kg`、`bmr_kcal`、`heart_rate_bpm`；恰好是 float32 的值取最短十进制；`body_water_pct` 由水分质量 ÷ 体重派生、保留 2 位小数并标 `body_water_pct_derived_from_mass`；`bmi` = 体重 ÷ (`HC_HEIGHT_CM` / 100)² 保留 1 位小数，标 `bmi_derived_from_height`（FitDays+ 不写 BMI；身高缺失或不在 (50, 250] 时不算；改身高只影响之后新产生的版本）；恒标 `source_health_connect`。与旧 FitDays 记录相比没有肌肉率、骨骼肌率、蛋白质、皮下脂肪、内脏脂肪、身体年龄，缺失指标不以 0 填补（挂了识图报告的组除外，见下）。
 
-**版本与删除**：已存 `hc_id` 的类型、值、修改时间与组的时区偏移不可变，冲突整组拒绝；只能补齐组内从未出现过的类型。HC 删除（`deleted_hc_ids`）把整条记录移入组的 `deleted_records` 并写新版本，删体重即 `is_deleted=1`；已删 id 与已删类型都不再接收；不物理删除。这是“来源明确 tombstone 才产生删除版本”（第 3 节）在 HC 来源上的实现。
+**版本与删除**：每个 `hc_id` 只属于一次测量和一个类型。已存标识的归属、值、修改时间与组的时区偏移不可变。新标识被同一批中的多组使用时，所有冲突组均以 `HC_GROUP_CONFLICT` 拒绝。只能补齐组内从未出现过的类型。HC 删除（`deleted_hc_ids`）把整条记录移入组的 `deleted_records` 并写新版本，删体重即 `is_deleted=1`。已删标识与已删类型都不再接收，不物理删除。
 
 **截断与去重**：`HC_ACCEPT_AFTER`（线上为 2026-09-15T09:17:00+08:00，旧 FitDays 最后一条测量）之前的 HC 组不入库；设了 `SCALE_ACCEPT_AFTER`（体脂秤网关接手的时刻，第 10 节）后，晚于它的 HC 组拒绝为 `HC_AFTER_CUTOVER`。来源之间不做跨来源匹配，也不同时导入同一时段。在手机上物理删除过的组拒绝为 `MEASUREMENT_DELETED`（第 11 节）。
 
