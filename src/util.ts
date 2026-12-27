@@ -1,7 +1,5 @@
 // 跨模块共用：稳定错误码、摘要/签名、无损 JSON、时区日历、脱敏日志。
 
-import { Temporal } from '@js-temporal/polyfill'
-
 export const DEFAULT_TIMEZONE = 'Asia/Shanghai'
 
 // ───────────── 错误 ─────────────
@@ -223,11 +221,6 @@ const pad = (n: number, width = 2) => String(n).padStart(width, '0')
 export function localDate(ms: number, tz: string): string {
   const p = zonedParts(ms, tz)
   return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}`
-}
-
-/** 当地自然日的首个有效时刻，包含午夜跳过或重复的日期。 */
-export function zonedMidnight(date: string, tz: string): number {
-  return Temporal.PlainDate.from(date).toZonedDateTime(tz).epochMilliseconds
 }
 
 /** UTC 毫秒 → 带目标时区偏移的 RFC3339（秒精度）。 */

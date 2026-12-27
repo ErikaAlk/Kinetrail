@@ -3,7 +3,7 @@
 import { Temporal } from '@js-temporal/polyfill'
 import type { ToolContext, ToolOutcome } from './mcp'
 import { parseRange, type Range, readSnapshot, resolveProfile, VISIBLE } from './queries'
-import { isoInZone, KtError, localDate, zonedMidnight } from './util'
+import { isoInZone, KtError, localDate } from './util'
 import { readStoredEntry, type StoredEntry } from './workouts'
 
 export const BODY_FORMULA_VERSION = 'trend_v1'
@@ -37,11 +37,13 @@ export const median = (values: number[]): number => {
 }
 const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length
 
-function periodStartDate(date: string, interval: Interval): string {
-  const day = Temporal.PlainDate.from(date)
-  if (interval === 'week') return day.subtract({ days: day.dayOfWeek - 1 }).toString()
-  if (interval === 'month') return day.with({ day: 1 }).toString()
-  return day.toString()
+function periodStartDate(range: Range, interval: Interval): Temporal.PlainDate {
+  const day = Temporal.Instant.fromEpochMilliseconds(range.startMs)
+    .toZonedDateTimeISO(range.timezone)
+    .toPlainDate()
+  if (interval === 'week') return day.subtract({ days: day.dayOfWeek - 1 })
+  if (interval === 'month') return day.with({ day: 1 })
+  return day
 }
 
 const PERIOD_STEP = { day: { days: 1 }, week: { weeks: 1 }, month: { months: 1 } } as const
@@ -49,6 +51,7 @@ const PERIOD_STEP = { day: { days: 1 }, week: { weeks: 1 }, month: { months: 1 }
 interface Period {
   startDate: string
   endDate: string
+  calendarStartMs: number
   startMs: number
   endMs: number
   clipped: boolean
@@ -59,21 +62,22 @@ interface Period {
 /** 按日历切周期（周从周一开始），与请求区间 [start,end) 求交；被截断的周期标 partial_period。 */
 export function periods(range: Range, interval: Interval): Period[] {
   const out: Period[] = []
-  let cursor = periodStartDate(localDate(range.startMs, range.timezone), interval)
-  let calStart = zonedMidnight(cursor, range.timezone)
+  let cursor = periodStartDate(range, interval)
+  let calStart = cursor.toZonedDateTime(range.timezone).epochMilliseconds
   while (calStart < range.endMs) {
-    const next = Temporal.PlainDate.from(cursor).add(PERIOD_STEP[interval]).toString()
-    const calEnd = zonedMidnight(next, range.timezone)
+    const next = cursor.add(PERIOD_STEP[interval])
+    const calEnd = next.toZonedDateTime(range.timezone).epochMilliseconds
     const startMs = Math.max(calStart, range.startMs)
     const endMs = Math.min(calEnd, range.endMs)
     if (startMs < endMs) {
       out.push({
-        startDate: cursor,
-        endDate: next,
+        startDate: cursor.toString(),
+        endDate: next.toString(),
+        calendarStartMs: calStart,
         startMs,
         endMs,
         clipped: startMs !== calStart || endMs !== calEnd,
-        period_start: isoInZone(startMs, range.timezone),
+        period_start: out.at(-1)?.period_end ?? isoInZone(startMs, range.timezone),
         period_end: isoInZone(endMs, range.timezone),
       })
     }
@@ -125,10 +129,9 @@ function sampleValue(sample: BodySample, metric: BodyMetric): number | null {
   return metric === 'fat_mass_kg' ? fat : w - fat
 }
 
-function lookbackDate(start: string, interval: Interval): string {
-  return Temporal.PlainDate.from(start)
-    .subtract(interval === 'day' ? { days: 6 } : PERIOD_STEP[interval])
-    .toString()
+function lookbackMs(start: Temporal.PlainDate, interval: Interval, timezone: string): number {
+  const date = start.subtract(interval === 'day' ? { days: 6 } : PERIOD_STEP[interval])
+  return date.toZonedDateTime(timezone).epochMilliseconds
 }
 
 export function computeBodyTrend(
@@ -164,8 +167,8 @@ export function computeBodyTrend(
 
   const out: TrendPoint[] = []
   for (const period of windows) {
-    const from = zonedMidnight(lookbackDate(period.startDate, interval), tz)
-    const to = interval === 'day' ? period.endMs : zonedMidnight(period.startDate, tz)
+    const from = lookbackMs(Temporal.PlainDate.from(period.startDate), interval, tz)
+    const to = interval === 'day' ? period.endMs : period.calendarStartMs
     for (const metric of metrics) {
       const unit = BODY_UNITS[metric]
       const flags = period.clipped ? ['partial_period'] : []
@@ -248,9 +251,8 @@ async function bodySamples(ctx: ToolContext, fromMs: number, toMs: number, profi
 }
 
 const lookbackStart = (range: Range, interval: Interval) => {
-  const first = periodStartDate(localDate(range.startMs, range.timezone), interval)
-  const back = lookbackDate(first, interval)
-  return Math.min(range.startMs, zonedMidnight(back, range.timezone))
+  const first = periodStartDate(range, interval)
+  return Math.min(range.startMs, lookbackMs(first, interval, range.timezone))
 }
 
 function assertPointBudget(count: number) {
