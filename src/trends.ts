@@ -311,15 +311,25 @@ export interface TrainingEntry {
 
 const normalizeName = (text: string) => text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
 
+function seriesField(value: string): string {
+  return value
+    .replaceAll('%', '%25')
+    .replaceAll('|', '%7C')
+    .replace(/^unknown_(?=facility$|equipment@)/, 'unknown%5F')
+}
+
 /** 力量序列键：动作 + 场馆 + 器械 + 负重口径。器械未知时附会话 ID，绝不把未知器械合并成同一条曲线。 */
 export function seriesKey(item: TrainingEntry, basis: string): { key: string; flags: string[] } {
   const e = item.entry
   const exercise = e.exercise_id ?? normalizeName(e.exercise_name_raw)
-  const facility = e.facility ?? item.sessionFacility ?? 'unknown_facility'
+  const facilityKnown = e.facility ?? item.sessionFacility
+  const facility = facilityKnown ?? 'unknown_facility'
   const equipmentKnown = e.equipment_ref ?? (e.equipment_label ? normalizeName(e.equipment_label) : null)
   const equipment = equipmentKnown ?? `unknown_equipment@${item.sessionId}`
   const flags = equipmentKnown ? [] : ['equipment_unknown_not_comparable']
-  const key = `series:${exercise}|${facility}|${equipment}|${basis}`
+  const place = facilityKnown == null ? facility : seriesField(facility)
+  const device = equipmentKnown == null ? equipment : seriesField(equipment)
+  const key = `series:${seriesField(exercise)}|${place}|${device}|${basis}`
   if (key.length <= 128) return { key, flags }
   // 超长时用完整键的 64 位哈希，绝不截断（截断会把尾部的器械/会话丢掉、把不同序列合并）；可读部分放进标记。
   const label = (name: string, value: string) => `${name}:${value}`.slice(0, 128)
@@ -368,6 +378,8 @@ export function computeTrainingTrend(
 
     let workingSets = 0
     let warmupSets = 0
+    const workingDays = new Set<string>()
+    const warmupDays = new Set<string>()
     let volume = 0
     let volumeSets = 0
     let volumeMissing = 0
@@ -388,7 +400,10 @@ export function computeTrainingTrend(
         best: number | null
         e1rm: number | null
         days: Set<string>
-        missing: number
+        loadSets: number
+        loadDays: Set<string>
+        estimateSets: number
+        estimateDays: Set<string>
       }
     >()
 
@@ -417,9 +432,11 @@ export function computeTrainingTrend(
         if (e.category !== 'strength') return
         if (set.set_type === 'warmup') {
           warmupSets++
+          warmupDays.add(day)
           return
         }
         workingSets++
+        workingDays.add(day)
         const basis = set.load_basis ?? 'unspecified'
         const kg = norm?.load_kg ?? null
         const reps = set.reps ?? null
@@ -441,19 +458,26 @@ export function computeTrainingTrend(
           best: null,
           e1rm: null,
           days: new Set<string>(),
-          missing: 0,
+          loadSets: 0,
+          loadDays: new Set<string>(),
+          estimateSets: 0,
+          estimateDays: new Set<string>(),
         }
         for (const f of flags) s.flags.add(f)
         if (item.sessionOpen) s.flags.add('provisional_session')
         s.sets++
         s.days.add(day)
         if (measurable && basis !== 'bodyweight' && basis !== 'assisted') {
+          s.loadSets++
+          s.loadDays.add(day)
           s.volume += kg * reps
           s.best = Math.max(s.best ?? kg, kg)
           const est = epley(kg, reps)
-          if (est !== null) s.e1rm = Math.max(s.e1rm ?? est, est)
-        } else {
-          s.missing++
+          if (est !== null) {
+            s.estimateSets++
+            s.estimateDays.add(day)
+            s.e1rm = Math.max(s.e1rm ?? est, est)
+          }
         }
         series.set(key, s)
       })
@@ -484,8 +508,8 @@ export function computeTrainingTrend(
     const provisional = hasOpenSession ? ['provisional_session'] : []
     add('all', 'sessions', sessions.size, 'count', inPeriod.length, days.size, 0, provisional)
     add('all', 'training_days', days.size, 'day', inPeriod.length, days.size, 0, provisional)
-    add('all', 'working_sets', workingSets, 'set', workingSets, days.size, 0, provisional)
-    add('all', 'warmup_sets', warmupSets, 'set', warmupSets, days.size, 0, provisional)
+    add('all', 'working_sets', workingSets, 'set', workingSets, workingDays.size, 0, provisional)
+    add('all', 'warmup_sets', warmupSets, 'set', warmupSets, warmupDays.size, 0, provisional)
     add('all', 'volume_kg', volumeSets ? volume : null, 'kg', volumeSets, volumeDays.size, volumeMissing, [
       'external_load_only',
       ...provisional,
@@ -513,14 +537,20 @@ export function computeTrainingTrend(
     if (includeSeries) {
       for (const [key, s] of [...series].sort(([a], [b]) => (a < b ? -1 : 1))) {
         const flags = [...s.flags]
-        add(key, 'volume_kg', s.best === null ? null : s.volume, 'kg', s.sets, s.days.size, s.missing, flags)
+        const missing = s.sets - s.loadSets
+        add(key, 'volume_kg', s.loadSets ? s.volume : null, 'kg', s.loadSets, s.loadDays.size, missing, flags)
         add(key, 'working_sets', s.sets, 'set', s.sets, s.days.size, 0, flags)
-        add(key, 'best_load_kg', s.best, 'kg', s.sets, s.days.size, s.missing, flags)
-        add(key, 'e1rm_epley_kg', s.e1rm, 'kg', s.sets, s.days.size, s.missing, [
-          'estimate',
-          'epley_v1',
-          ...flags,
-        ])
+        add(key, 'best_load_kg', s.best, 'kg', s.loadSets, s.loadDays.size, missing, flags)
+        add(
+          key,
+          'e1rm_epley_kg',
+          s.e1rm,
+          'kg',
+          s.estimateSets,
+          s.estimateDays.size,
+          s.sets - s.estimateSets,
+          ['estimate', 'epley_v1', ...flags],
+        )
       }
     }
   }

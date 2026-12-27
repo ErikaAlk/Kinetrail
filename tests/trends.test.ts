@@ -188,7 +188,7 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(find(points, 'all', 'sessions').quality_flags).toContain('provisional_session')
     expect(find(points, 'all', 'training_days').value).toBe(4)
     expect(find(points, 'all', 'working_sets').value).toBe(7)
-    expect(find(points, 'all', 'warmup_sets').value).toBe(1)
+    expect(find(points, 'all', 'warmup_sets')).toMatchObject({ value: 1, valid_days: 1 })
     // 45×34 + 100lb×5 + 60×5 + 62.5×5；热身与自重不计
     expect(find(points, 'all', 'volume_kg').value).toBeCloseTo(1530 + 100 * 0.45359237 * 5 + 300 + 312.5, 9)
     expect(find(points, 'all', 'cardio_duration_seconds').value).toBe(1200)
@@ -214,6 +214,8 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
       }),
     ]
     const result = computeTrainingTrend(segments, range, 'week', false)
+    expect(find(result, 'all', 'working_sets').valid_days).toBe(0)
+    expect(find(result, 'all', 'warmup_sets').valid_days).toBe(0)
     expect(find(result, 'all', 'cardio_distance_m')).toMatchObject({
       value: 0,
       samples: 1,
@@ -235,6 +237,49 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(completed).toHaveLength(8)
     for (const p of pending) expect(p.quality_flags).toContain('provisional_session')
     for (const p of completed) expect(p.quality_flags).not.toContain('provisional_session')
+  })
+
+  it('序列字段内的竖线、百分号和未知器械占位符各自独立', () => {
+    const make = (facility: string, equipment_label?: string) =>
+      entry('s1', '2026-09-14T10:00:00Z', {
+        exercise_name_raw: '划船',
+        category: 'strength',
+        facility,
+        equipment_label,
+        sets: [{ load_value: 20, load_unit: 'kg', reps: 8 }],
+      })
+    const records = [
+      make('场馆|东区', '一号'),
+      make('场馆', '东区｜一号'),
+      make('场馆%7C东区', '一号'),
+      make('场馆'),
+      make('场馆', 'unknown_equipment@s1'),
+    ]
+    const sets = computeTrainingTrend(records, range, 'week', true).filter(
+      (p) => p.metric === 'working_sets' && p.group_key !== 'all',
+    )
+    expect(sets).toHaveLength(records.length)
+    expect(sets.every((s) => s.value === 1)).toBe(true)
+  })
+
+  it('负重、估算最大重量和训练组数分别统计有效样本和日期', () => {
+    const series = 'series:高位下拉|健身房|器械a|unspecified'
+    const extra = entry('s5', '2026-09-17T10:00:00Z', {
+      exercise_name_raw: '高位下拉',
+      category: 'strength',
+      equipment_label: '器械A',
+      sets: [{ reps: 8 }],
+    })
+    const trend = computeTrainingTrend([...items, extra], range, 'week', true)
+    expect(find(trend, series, 'working_sets')).toMatchObject({ samples: 4, valid_days: 2, missing_count: 0 })
+    for (const metric of ['volume_kg', 'best_load_kg']) {
+      expect(find(trend, series, metric)).toMatchObject({ samples: 3, valid_days: 1, missing_count: 1 })
+    }
+    expect(find(trend, series, 'e1rm_epley_kg')).toMatchObject({
+      samples: 1,
+      valid_days: 1,
+      missing_count: 3,
+    })
   })
 
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {

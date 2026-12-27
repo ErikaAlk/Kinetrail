@@ -195,6 +195,8 @@ Kinetrail（身迹）是我的体测与训练事实数据库，库里只有我�
 
 - `get_trend` 的 `group_key`：`period` 周期值；`ma7` 最近 7 个日历日均值（仅 day，有效日少于 4 天标 `sparse_window`）；`pop_change` / `pop_change_pct` 与上一完整日历周期比较（仅 week/month，附 `previous_valid_days:N`，上期均值为 0 时百分比 null 并标 `previous_zero`）。被区间截断的周期标 `partial_period`。`missing_count` 为周期内缺该指标的测量次数。bfr≤0 视为未测体脂，不参与体脂率、脂肪量、去脂体重。
 - `get_training_trend` 的 `group_key`：`all` 为总体（sessions、training_days、working_sets、warmup_sets、volume_kg、cardio_duration_seconds、cardio_distance_m）；`series:<动作>|<场馆>|<器械>|<负重口径>` 为力量序列（volume_kg、working_sets、best_load_kg、e1rm_epley_kg）。器械未知时键里带会话 ID 并标 `equipment_unknown_not_comparable`；键超过 128 字符时改为 `series:h:<64 位哈希>`，可读部分放在 `quality_flags`（`exercise:`/`facility:`/`equipment:`/`basis:`）。总体 `volume_kg` 只统计未标注或 `total_external` 口径且有 kg 与次数的非热身组（标 `external_load_only`）。
+- 力量序列键中，动作、场馆和器械字段内的 `%`、`|` 分别编码为 `%25`、`%7C`。字段值为 `unknown_facility` 或以 `unknown_equipment@` 开头时，将首个下划线编码为 `%5F`，与系统生成的占位符区分。
+- 力量序列的 `samples` 和 `valid_days` 分别统计能计算该指标的组数和自然日数，`missing_count` 统计无法计算该指标的工作组数。例如超过 10 次的组可计入训练量，但无法用于 Epley 估算。
 - 点数超过 1000 返回 `INVALID_RANGE`；趋势工具不分页，传入 `cursor` 返回 `CURSOR_INVALID`。
 
 **训练写入与历史**
