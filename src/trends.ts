@@ -363,9 +363,9 @@ export function computeTrainingTrend(
   for (const period of periods(range, interval)) {
     const inPeriod = items.filter((i) => i.occurredMs >= period.startMs && i.occurredMs < period.endMs)
     const base = period.clipped ? ['partial_period'] : []
-    const days = new Set(inPeriod.map((i) => localDate(i.occurredMs, tz)))
-    const sessions = new Set(inPeriod.map((i) => i.sessionId))
-    const provisional = inPeriod.some((i) => i.sessionOpen) ? ['provisional_session'] : []
+    const days = new Set<string>()
+    const sessions = new Set<string>()
+    let hasOpenSession = false
 
     let workingSets = 0
     let warmupSets = 0
@@ -395,6 +395,9 @@ export function computeTrainingTrend(
 
     for (const item of inPeriod) {
       const day = localDate(item.occurredMs, tz)
+      days.add(day)
+      sessions.add(item.sessionId)
+      hasOpenSession ||= item.sessionOpen
       const e = item.entry
       e.sets.forEach((set, index) => {
         const norm = e.normalized_sets[index]
@@ -422,6 +425,15 @@ export function computeTrainingTrend(
         const kg = norm?.load_kg ?? null
         const reps = set.reps ?? null
         const externalLoad = basis === 'unspecified' || basis === 'total_external'
+        const measurable = kg !== null && reps !== null && reps > 0
+        if (externalLoad) {
+          if (measurable) {
+            volume += kg * reps
+            volumeSets++
+            volumeDays.add(day)
+          } else volumeMissing++
+        }
+        if (!includeSeries) return
         const { key, flags } = seriesKey(item, basis)
         const s = series.get(key) ?? {
           flags: new Set<string>(),
@@ -436,19 +448,13 @@ export function computeTrainingTrend(
         if (item.sessionOpen) s.flags.add('provisional_session')
         s.sets++
         s.days.add(day)
-        if (kg !== null && reps !== null && reps > 0 && basis !== 'bodyweight' && basis !== 'assisted') {
+        if (measurable && basis !== 'bodyweight' && basis !== 'assisted') {
           s.volume += kg * reps
           s.best = Math.max(s.best ?? kg, kg)
           const est = epley(kg, reps)
           if (est !== null) s.e1rm = Math.max(s.e1rm ?? est, est)
-          if (externalLoad) {
-            volume += kg * reps
-            volumeSets++
-            volumeDays.add(day)
-          }
         } else {
           s.missing++
-          if (externalLoad) volumeMissing++
         }
         series.set(key, s)
       })
@@ -476,6 +482,7 @@ export function computeTrainingTrend(
           quality_flags: [...base, ...flags],
         }),
       )
+    const provisional = hasOpenSession ? ['provisional_session'] : []
     add('all', 'sessions', sessions.size, 'count', inPeriod.length, days.size, 0, provisional)
     add('all', 'training_days', days.size, 'day', inPeriod.length, days.size, 0, provisional)
     add('all', 'working_sets', workingSets, 'set', workingSets, days.size, 0, provisional)

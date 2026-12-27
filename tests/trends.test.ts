@@ -181,6 +181,9 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
   const points = computeTrainingTrend(items, range, 'week', true)
 
   it('频率、有效训练日、组数、外部负重训练量', () => {
+    expect(computeTrainingTrend(items, range, 'week', false)).toEqual(
+      points.filter((p) => p.group_key === 'all'),
+    )
     expect(find(points, 'all', 'sessions').value).toBe(4)
     expect(find(points, 'all', 'sessions').quality_flags).toContain('provisional_session')
     expect(find(points, 'all', 'training_days').value).toBe(4)
