@@ -37,10 +37,30 @@ class CalendarCacheTest {
         val old = cache.begin()
         cache.write(month, old, json)
         assertEquals(parseCalendar(json), cache.read(month, zone))
-        cache.invalidate(month)
+        cache.invalidate(month, "00000000-0000-4000-8000-000000000001")
         cache.write(month, old, json)
         assertNull(CalendarCache(directory).read(month, zone))
         assertFalse(cache.current(old))
+    }
+
+    @Test
+    fun `跨时区删除使同一记录所在的相邻月失效并保留其他月份`() {
+        val october = month.plusMonths(1)
+        val august = month.minusMonths(1)
+        val septemberJson = """{"timezone":"UTC","days":[{"date":"2026-09-30","measurements":[
+            {"record_id":"one","measured_at":"2026-09-30T16:30:00Z","metrics":{}}
+        ]}]}"""
+        val octoberJson = """{"timezone":"Asia/Shanghai","days":[{"date":"2026-10-01","measurements":[
+            {"record_id":"one","measured_at":"2026-10-01T00:30:00+08:00","metrics":{}}
+        ]}]}"""
+        val augustJson = """{"timezone":"Asia/Shanghai","days":[]}"""
+        cache.write(august, cache.begin(), augustJson)
+        cache.write(october, cache.begin(), octoberJson)
+        cache.write(month, cache.begin(), septemberJson)
+        cache.invalidate(month, "one")
+        assertNull(cache.read(october, zone))
+        assertNull(cache.read(month, ZoneId.of("UTC")))
+        assertEquals(parseCalendar(augustJson), cache.read(august, zone))
     }
 
     @Test

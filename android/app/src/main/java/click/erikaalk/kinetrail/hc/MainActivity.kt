@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity(), AppActions {
             val result = runCatching { postDeleteMeasurement(token, recordId) }
             result
                 .onSuccess {
-                    withContext(Dispatchers.IO) { calendarCache.invalidate(month) }
+                    withContext(Dispatchers.IO) { calendarCache.invalidate(month, recordId) }
                     if (state.calendarLoadedMonth == month) {
                         state.calendarDays = state.calendarDays.mapValues { (_, day) ->
                             day.copy(measurements = day.measurements.filterNot { it.recordId == recordId })
