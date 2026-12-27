@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 import { createWorker } from '../src/index'
 import type { ToolContext } from '../src/mcp'
 import { getTrainingTrend } from '../src/trends'
@@ -795,6 +795,7 @@ describe('审查回归：训练历史分页与输入', () => {
     const args = { ...RANGE, status: 'finalized' as const }
     const [, original] = (await getWorkoutHistory(args, ctx)).data as Loose[]
     const first = await getWorkoutHistory({ ...args, limit: 1 }, ctx)
+    assert(first.nextCursor, '训练历史还有第二场会话时应返回续页游标')
     const session_id = original.session.session_id
     await reopenWorkoutSession(
       { idempotency_key: key(), expected_revision: 2, session_id, raw_text: '继续练' },
@@ -813,7 +814,7 @@ describe('审查回归：训练历史分页与输入', () => {
       },
       ctx,
     )
-    const next = await getWorkoutHistory({ ...args, limit: 1, cursor: first.nextCursor! }, ctx)
+    const next = await getWorkoutHistory({ ...args, limit: 1, cursor: first.nextCursor }, ctx)
     expect(next.data).toEqual([original])
     expect((await getWorkoutHistory(args, ctx)).data).toHaveLength(1)
   })
@@ -843,7 +844,8 @@ describe('审查回归：训练历史分页与输入', () => {
       )
     }
     const seen: string[] = []
-    const lastId = ids.sort().at(-1)!
+    const lastId = ids.sort().at(-1)
+    assert(lastId, '未结束列表应包含可在翻页期间结束的会话')
     let cursor: string | undefined
     do {
       const page = await getOpenWorkoutSessions({ cursor }, ctx)
