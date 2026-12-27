@@ -292,17 +292,19 @@ class MainActivity : ComponentActivity(), AppActions {
         val report = (state.report as? ReportState.Parsed)?.result?.takeIf { it.uploadable }?.report ?: return
         val token = TokenStore.load(prefs) ?: return
         if (state.upload == UploadState.Uploading) return
+        val attempt = reportAttempt
         state.upload = UploadState.Uploading
         lifecycleScope.launch {
             // 先把 Health Connect 里的称重推上去，报告才有地方挂。
             running?.join()
             runSync()
             val minute = report.measuredAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            state.upload = try {
+            val result = try {
                 postReport(token, report.toIngestJson(minute)).let { UploadState.Done(it.ok, it.message) }
             } catch (e: Exception) {
                 UploadState.Done(false, e.userMessage("上传"))
             }
+            if (attempt == reportAttempt) state.upload = result
         }
     }
 
