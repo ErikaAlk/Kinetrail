@@ -64,6 +64,19 @@ class CalendarCacheTest {
     }
 
     @Test
+    fun `前一个月缓存残缺时仍能清理后一个月的记录`() {
+        File(directory, "calendar-2026-08.json").writeText("{")
+        val october = month.plusMonths(1)
+        val content = """{"timezone":"Asia/Shanghai","days":[{"date":"2026-10-01","measurements":[
+            {"record_id":"one","measured_at":"2026-10-01T00:30:00+08:00","metrics":{}}
+        ]}]}"""
+        cache.write(october, cache.begin(), content)
+        cache.invalidate(month, "one")
+        assertNull(cache.read(october, zone))
+        assertFalse(File(directory, "calendar-2026-08.json").exists())
+    }
+
+    @Test
     fun `同月旧请求不能覆盖新响应`() {
         val old = cache.begin()
         val latest = cache.begin()

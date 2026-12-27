@@ -16,10 +16,10 @@ internal class CalendarCache(private val directory: File) {
 
     private fun file(month: YearMonth) = File(directory, "calendar-$month.json")
 
-    fun read(month: YearMonth, zone: ZoneId): CalendarRange? {
+    fun read(month: YearMonth, zone: ZoneId?): CalendarRange? {
         val target = file(month)
         if (!target.exists()) return null
-        return parseCalendar(target.readText(), zone)
+        return runCatching { parseCalendar(target.readText(), zone) }.getOrNull()
     }
 
     // 主线程只更新请求编号。磁盘写入和失效操作在 IO 线程串行执行。
@@ -45,11 +45,9 @@ internal class CalendarCache(private val directory: File) {
         // 同一瞬间在其他时区可能落在相邻月份。只清理含该记录的缓存。
         for (adjacent in listOf(month.minusMonths(1), month.plusMonths(1))) {
             Files.deleteIfExists(File(directory, "calendar-$adjacent.json.tmp").toPath())
-            val target = file(adjacent)
-            if (!target.exists()) continue
-            val days = parseCalendar(target.readText()).days.values
-            if (days.any { day -> day.measurements.any { it.recordId == recordId } }) {
-                Files.deleteIfExists(target.toPath())
+            val days = read(adjacent, null)?.days?.values
+            if (days == null || days.any { day -> day.measurements.any { it.recordId == recordId } }) {
+                Files.deleteIfExists(file(adjacent).toPath())
             }
         }
     }

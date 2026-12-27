@@ -220,9 +220,7 @@ class MainActivity : ComponentActivity(), AppActions {
             app.pendingDeletion?.await()
             val attempt = calendarCache.begin()
             if (state.calendarLoadedMonth != month) {
-                val cached = withContext(Dispatchers.IO) {
-                    runCatching { calendarCache.read(month, zone) }.getOrNull()
-                }
+                val cached = withContext(Dispatchers.IO) { calendarCache.read(month, zone) }
                 if (!calendarCache.current(attempt)) return@launch
                 showCalendar(month, cached)
             }
