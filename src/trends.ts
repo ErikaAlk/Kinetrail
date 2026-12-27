@@ -131,6 +131,11 @@ function sampleValue(sample: BodySample, metric: BodyMetric): number | null {
   return metric === 'fat_mass_kg' ? fat : w - fat
 }
 
+function lookbackDate(start: string, interval: Interval): string {
+  if (interval === 'month') return periodStartDate(addDays(start, -1), 'month')
+  return addDays(start, interval === 'day' ? -6 : -7)
+}
+
 export function computeBodyTrend(
   samples: BodySample[],
   range: Range,
@@ -139,20 +144,23 @@ export function computeBodyTrend(
   windows = periods(range, interval),
 ): TrendPoint[] {
   const tz = range.timezone
+  // 各指标与重叠窗口共享同一批测量的本地日期。
+  const dated = samples.map((s) => ({ sample: s, day: localDate(s.measuredMs, tz) }))
   // 窗口 [from,to) 内：先按自然日取中位数，再对有数据的日等权平均；缺该指标的测量计入 missing。
   const windowStats = (metric: BodyMetric, fromMs: number, toMs: number) => {
     const byDay = new Map<string, number[]>()
     let missing = 0
     let count = 0
-    for (const s of samples) {
+    for (const { sample: s, day } of dated) {
       if (s.measuredMs < fromMs || s.measuredMs >= toMs) continue
       const v = sampleValue(s, metric)
       if (v === null) {
         missing++
         continue
       }
-      const day = localDate(s.measuredMs, tz)
-      byDay.set(day, [...(byDay.get(day) ?? []), v])
+      const values = byDay.get(day)
+      if (values) values.push(v)
+      else byDay.set(day, [v])
       count++
     }
     const medians = [...byDay.values()].map(median)
@@ -161,6 +169,8 @@ export function computeBodyTrend(
 
   const out: TrendPoint[] = []
   for (const period of windows) {
+    const from = zonedMidnight(lookbackDate(period.startDate, interval), tz)
+    const to = interval === 'day' ? period.endMs : zonedMidnight(period.startDate, tz)
     for (const metric of metrics) {
       const unit = BODY_UNITS[metric]
       const flags = period.clipped ? ['partial_period'] : []
@@ -180,8 +190,7 @@ export function computeBodyTrend(
       )
       if (interval === 'day') {
         // 7 日均线：最近 7 个日历日（含当日）中有数据日的均值，不是最近 7 次测量。
-        const from = zonedMidnight(addDays(period.startDate, -6), tz)
-        const ma = windowStats(metric, from, period.endMs)
+        const ma = windowStats(metric, from, to)
         out.push(
           point(period, {
             group_key: 'ma7',
@@ -196,15 +205,7 @@ export function computeBodyTrend(
         )
       } else {
         // 环比：与上一个完整日历周期的等权日均值比较。
-        const prevStartDate =
-          interval === 'week'
-            ? addDays(period.startDate, -7)
-            : periodStartDate(addDays(period.startDate, -1), 'month')
-        const prev = windowStats(
-          metric,
-          zonedMidnight(prevStartDate, tz),
-          zonedMidnight(period.startDate, tz),
-        )
+        const prev = windowStats(metric, from, to)
         const change = current.value !== null && prev.value !== null ? current.value - prev.value : null
         const pct =
           change !== null && prev.value !== null && prev.value !== 0 ? (change / prev.value) * 100 : null
@@ -253,12 +254,7 @@ async function bodySamples(ctx: ToolContext, fromMs: number, toMs: number, profi
 
 const lookbackStart = (range: Range, interval: Interval) => {
   const first = periodStartDate(localDate(range.startMs, range.timezone), interval)
-  const back =
-    interval === 'day'
-      ? addDays(first, -6)
-      : interval === 'week'
-        ? addDays(first, -7)
-        : periodStartDate(addDays(first, -1), 'month')
+  const back = lookbackDate(first, interval)
   return Math.min(range.startMs, zonedMidnight(back, range.timezone))
 }
 
