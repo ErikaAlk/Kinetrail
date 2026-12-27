@@ -36,8 +36,6 @@ const val FITDAYS_PLUS = "cn.icomon.fitdayspro"
 const val KINETRAIL_ORIGIN = BuildConfig.KINETRAIL_ORIGIN
 private const val ENDPOINT = "$KINETRAIL_ORIGIN/ingest/health-connect"
 private const val TOKEN_KEY = "changes_token"
-// 服务端请求体上限 64 KiB；按序列化后的字节分块，留出余量。
-private const val MAX_REQUEST_BYTES = 48 * 1024
 private const val DELETIONS_PER_REQUEST = 500
 
 val TYPES: List<KClass<out Record>> = listOf(
@@ -194,19 +192,7 @@ class HealthSync(
     }
 
     private suspend fun push(groups: List<JSONObject>, deletions: List<String>) {
-        var chunk = mutableListOf<JSONObject>()
-        var bytes = 0
-        for (group in groups) {
-            val size = group.toString().toByteArray().size + 1
-            if (chunk.isNotEmpty() && bytes + size > MAX_REQUEST_BYTES) {
-                send(chunk, emptyList())
-                chunk = mutableListOf()
-                bytes = 0
-            }
-            chunk += group
-            bytes += size
-        }
-        if (chunk.isNotEmpty()) send(chunk, emptyList())
+        for (chunk in measurementBatches(groups)) send(chunk, emptyList())
         for (ids in deletions.chunked(DELETIONS_PER_REQUEST)) send(emptyList(), ids)
     }
 
