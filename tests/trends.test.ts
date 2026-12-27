@@ -225,6 +225,15 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     })
   })
 
+  it('力量序列包含未结束的训练时标记为临时结果，其他序列不受影响', () => {
+    const pending = points.filter((p) => p.group_key.startsWith('series:引体|'))
+    const completed = points.filter((p) => p.group_key.startsWith('series:卧推|'))
+    expect(pending).toHaveLength(4)
+    expect(completed).toHaveLength(8)
+    for (const p of pending) expect(p.quality_flags).toContain('provisional_session')
+    for (const p of completed) expect(p.quality_flags).not.toContain('provisional_session')
+  })
+
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {
     const a = find(points, 'series:高位下拉|健身房|器械a|unspecified', 'e1rm_epley_kg')
     expect(a.value).toBe(60) // 12 次不估算，10 次：45×(1+10/30)

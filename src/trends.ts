@@ -433,6 +433,7 @@ export function computeTrainingTrend(
           missing: 0,
         }
         for (const f of flags) s.flags.add(f)
+        if (item.sessionOpen) s.flags.add('provisional_session')
         s.sets++
         s.days.add(day)
         if (kg !== null && reps !== null && reps > 0 && basis !== 'bodyweight' && basis !== 'assisted') {
