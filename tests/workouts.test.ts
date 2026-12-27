@@ -747,15 +747,26 @@ describe('训练事实：计划/否定不入库、状态机与纠错', () => {
       sessionId = r.session_id
       revision = r.revision
     }
-    const page = await getWorkoutHistory({ ...RANGE }, ctx)
+    const page = await getWorkoutHistory({ ...RANGE, status: 'open' }, ctx)
     const [first] = page.data as Loose[]
     expect(first.entries).toHaveLength(100)
     expect(first.entries_complete).toBe(false)
+    await finalizeWorkoutSession(
+      {
+        session_id: first.session.session_id,
+        expected_revision: revision,
+        idempotency_key: key(),
+        ended_at: at('19:00'),
+        raw_text: '练完了',
+      },
+      ctx,
+    )
     const rest = await getWorkoutHistory(
-      { ...RANGE, session_id: sessionId, entry_cursor: first.entry_cursor },
+      { ...RANGE, status: 'open', session_id: sessionId, entry_cursor: first.entry_cursor },
       ctx,
     )
     const [second] = rest.data as Loose[]
+    expect(second?.session).toEqual(first.session)
     expect(second.entries).toHaveLength(20)
     expect(second.entries_complete).toBe(true)
     const ids = new Set([...first.entries, ...second.entries].map((e: Loose) => e.entry_id))
@@ -764,6 +775,49 @@ describe('训练事实：计划/否定不入库、状态机与纠错', () => {
 })
 
 describe('审查回归：训练历史分页与输入', () => {
+  it('会话续页保留同一毫秒重新打开前的结束信息和动作版本', async () => {
+    const { ctx } = setup()
+    for (const time of ['09:00', '16:00']) {
+      const { session_id } = (await record(ctx, { occurred_at: at(time) })).data as Loose
+      await finalizeWorkoutSession(
+        {
+          idempotency_key: key(),
+          expected_revision: 1,
+          session_id,
+          ended_at: at('19:30'),
+          raw_text: '练完了',
+          notes: time,
+          calories_kcal: 200,
+        },
+        ctx,
+      )
+    }
+    const args = { ...RANGE, status: 'finalized' as const }
+    const [, original] = (await getWorkoutHistory(args, ctx)).data as Loose[]
+    const first = await getWorkoutHistory({ ...args, limit: 1 }, ctx)
+    const session_id = original.session.session_id
+    await reopenWorkoutSession(
+      { idempotency_key: key(), expected_revision: 2, session_id, raw_text: '继续练' },
+      ctx,
+    )
+    await record(ctx, { session_id, expected_revision: 3, occurred_at: at('19:45') })
+    await amendWorkoutEntry(
+      {
+        idempotency_key: key(),
+        expected_revision: 4,
+        session_id,
+        entry_id: original.entries[0].entry_id,
+        raw_text: '撤回第一条',
+        replacement: pulldown,
+        state: 'retracted',
+      },
+      ctx,
+    )
+    const next = await getWorkoutHistory({ ...args, limit: 1, cursor: first.nextCursor! }, ctx)
+    expect(next.data).toEqual([original])
+    expect((await getWorkoutHistory(args, ctx)).data).toHaveLength(1)
+  })
+
   it('未结束会话按字节分页，同一开始时间的会话逐次取回且不重复', async () => {
     const { ctx } = setup()
     const ids: string[] = []
@@ -789,6 +843,7 @@ describe('审查回归：训练历史分页与输入', () => {
       )
     }
     const seen: string[] = []
+    const lastId = ids.sort().at(-1)!
     let cursor: string | undefined
     do {
       const page = await getOpenWorkoutSessions({ cursor }, ctx)
@@ -796,12 +851,28 @@ describe('审查回归：训练历史分页与输入', () => {
       expect(page.summary).toContain('17')
       for (const session of page.data as Loose[]) {
         expect(session.selection_required).toBe(true)
+        expect(session.notes).toBe('𠀀'.repeat(4096))
+        expect(session.revision).toBe(3)
         seen.push(session.session_id)
+      }
+      if (!cursor) {
+        expect(page.nextCursor).toBeTruthy()
+        await finalizeWorkoutSession(
+          {
+            session_id: lastId,
+            idempotency_key: key(),
+            expected_revision: 3,
+            ended_at: at('19:45'),
+            raw_text: '练完了',
+          },
+          ctx,
+        )
       }
       expect(seen.length).toBeLessThanOrEqual(ids.length)
       cursor = page.nextCursor ?? undefined
     } while (cursor)
-    expect(seen).toEqual(ids.sort())
+    expect(seen).toEqual(ids)
+    expect((await getOpenWorkoutSessions({}, ctx)).summary).toContain('16')
   })
 
   it('按动作筛选时，一页里全不匹配也返回下一页游标，后续页能取到匹配的会话', async () => {

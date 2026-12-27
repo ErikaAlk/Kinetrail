@@ -102,6 +102,8 @@ interface SessionRow {
   created_at: number
 }
 
+type SessionSnapshot = Omit<SessionRow, 'owner_id' | 'started_explicitly' | 'ended_at_ms' | 'created_at'>
+
 interface HistoryEntryRow {
   entry_id: string
   version: number
@@ -480,7 +482,7 @@ async function conflictFor(
 }
 
 // ───────────── 会话选择 ─────────────
-function autoEligible(session: SessionRow, nowMs: number): boolean {
+function autoEligible(session: SessionSnapshot, nowMs: number): boolean {
   return (
     nowMs - session.last_activity_ms <= SESSION_POLICY.maxInactivityMs &&
     nowMs - session.started_at_ms <= SESSION_POLICY.maxSessionAgeMs
@@ -1024,7 +1026,7 @@ export async function amendWorkoutEntry(args: AmendArgs, ctx: ToolContext): Prom
 }
 
 // ───────────── 读工具 ─────────────
-function toSession(row: SessionRow, selectionRequired: boolean) {
+function toSession(row: SessionSnapshot, selectionRequired: boolean) {
   return {
     session_id: row.id,
     status: row.status,
@@ -1074,20 +1076,25 @@ export async function getOpenWorkoutSessions(
       )
     : null
   const now = ctx.deps.now()
+  const asOf = state?.snapshot ?? now
+  const eventId = await snapshotEvent(ctx, state)
+  if (!eventId) return { data: [], nextCursor: null, summary: '没有未结束的训练会话。' }
   const { results } = await ctx.env.DB.prepare(
-    `SELECT s.*, (SELECT COUNT(*) FROM workout_sessions WHERE owner_id = ?1 AND status = 'open') AS total
-     FROM workout_sessions s WHERE s.owner_id = ?1 AND s.status = 'open'
-     ${state ? 'AND (s.started_at_ms, s.id) > (?3, ?4)' : ''}
-     ORDER BY s.started_at_ms, s.id LIMIT ?2`,
+    `${SESSION_SNAPSHOT}, opened AS (
+       SELECT *, COUNT(*) OVER () AS total FROM sessions WHERE status = 'open'
+     )
+     SELECT * FROM opened
+     ${state ? 'WHERE (started_at_ms, id) > (?4, ?5)' : ''}
+     ORDER BY started_at_ms, id LIMIT ?3`,
   )
-    .bind(ctx.ownerId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
-    .all<SessionRow & { total: number }>()
+    .bind(ctx.ownerId, eventId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
+    .all<SessionSnapshot & { total: number }>()
   const total = results[0]?.total ?? 0
   const data = []
   let bytes = 2
   for (const row of results) {
     if (data.length === limit) break
-    const view = toSession(row, total > 1 || !autoEligible(row, now))
+    const view = toSession(row, total > 1 || !autoEligible(row, asOf))
     const size = byteLength(JSON.stringify(view)) + (data.length ? 1 : 0)
     if (data.length && bytes + size > PAGE_BYTE_BUDGET) break
     data.push(view)
@@ -1101,7 +1108,7 @@ export async function getOpenWorkoutSessions(
           ctx.ownerId,
           'get_open_workout_sessions',
           query,
-          { snapshot: now, key: [last.started_at_ms, last.id] },
+          { snapshot: asOf, key: [last.started_at_ms, last.id, eventId] },
           now,
         )
       : null
@@ -1128,6 +1135,55 @@ interface HistoryArgs {
 
 const HISTORY_MAX_SESSIONS = 20
 const HISTORY_MAX_ENTRIES = 100
+
+// 事件只追加。游标保存事件 ID，每次查询在库内定位提交顺序，区分同一毫秒的多次写入。
+// 仅重建翻页期间发生变化的会话。重新打开会保留上次结束时的备注等字段，重置活动时间。
+const SESSION_SNAPSHOT = `
+  WITH boundary AS (
+    SELECT rowid AS seq FROM workout_events WHERE owner_id = ?1 AND id = ?2
+  ), changed AS (
+    SELECT DISTINCT session_id FROM workout_events
+    WHERE rowid > (SELECT seq FROM boundary) AND owner_id = ?1
+  ), revisions AS (
+    SELECT session_id, MAX(resulting_revision) AS revision,
+           MAX(CASE WHEN operation = 'finalize' THEN resulting_revision END) AS finished,
+           MAX(CASE WHEN operation = 'reopen' THEN resulting_revision END) AS reopened
+    FROM workout_events WHERE session_id IN (SELECT session_id FROM changed)
+      AND owner_id = ?1 AND rowid <= (SELECT seq FROM boundary)
+    GROUP BY session_id
+  ), sessions AS (
+    SELECT id, status, revision, started_at, started_at_ms, timezone, facility, ended_at,
+           duration_seconds, duration_source, overall_rpe, calories_kcal, notes, last_activity_ms
+    FROM workout_sessions WHERE owner_id = ?1 AND id NOT IN (SELECT session_id FROM changed)
+    UNION ALL
+    SELECT s.id, CASE WHEN r.finished > COALESCE(r.reopened, 0) THEN 'finalized' ELSE 'open' END,
+           r.revision, s.started_at, s.started_at_ms, s.timezone, s.facility,
+           CASE WHEN r.finished > COALESCE(r.reopened, 0) THEN f.occurred_at END,
+           json_extract(f.parsed_json, '$.duration_seconds'),
+           COALESCE(json_extract(f.parsed_json, '$.duration_source'), 'unknown'),
+           json_extract(f.parsed_json, '$.overall_rpe'), json_extract(f.parsed_json, '$.calories_kcal'),
+           json_extract(f.parsed_json, '$.notes'),
+           (SELECT MAX(occurred_at_ms) FROM workout_events
+            WHERE session_id = s.id AND resulting_revision BETWEEN COALESCE(r.reopened, 1) AND r.revision
+              AND operation IN ('start', 'record', 'reopen'))
+    FROM revisions r JOIN workout_sessions s ON s.id = r.session_id
+    LEFT JOIN workout_events f ON f.session_id = s.id AND f.resulting_revision = r.finished
+    WHERE s.owner_id = ?1
+  )`
+
+async function snapshotEvent(ctx: ToolContext, state: CursorState | null): Promise<string> {
+  const id = state?.key.at(-1)
+  if (state && (typeof id !== 'string' || state.key.length < 3)) throw new KtError('CURSOR_EXPIRED')
+  const event = await ctx.env.DB.prepare(
+    state
+      ? 'SELECT id FROM workout_events WHERE owner_id = ? AND id = ?'
+      : 'SELECT id FROM workout_events WHERE owner_id = ? ORDER BY rowid DESC LIMIT 1',
+  )
+    .bind(ctx.ownerId, ...(state ? [id] : []))
+    .first<{ id: string }>()
+  if (state && !event) throw new KtError('CURSOR_EXPIRED')
+  return event?.id ?? ''
+}
 
 export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Promise<ToolOutcome> {
   const db = ctx.env.DB
@@ -1157,35 +1213,45 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     )
     if (!args.session_id || entryState.key[0] !== args.session_id) throw new KtError('CURSOR_INVALID')
   }
-  const asOf = entryState?.snapshot ?? sessionState?.snapshot ?? now
+  if (entryState && sessionState) throw new KtError('CURSOR_INVALID')
+  const state = entryState ?? sessionState
+  const asOf = state?.snapshot ?? now
+  const eventId = await snapshotEvent(ctx, state)
+  if (!eventId) return { data: [], nextCursor: null, summary: '返回 0 个训练会话、0 条动作记录。' }
   const [afterStart, afterId] = sessionState
     ? [Number(sessionState.key[0]), String(sessionState.key[1])]
     : [-1, '']
 
   const sessions = await db
     .prepare(
-      `SELECT * FROM workout_sessions WHERE owner_id = ?1 AND started_at_ms >= ?2 AND started_at_ms < ?3 AND created_at <= ?4
+      `${SESSION_SNAPSHOT}
+       SELECT * FROM sessions WHERE started_at_ms >= ?3 AND started_at_ms < ?4
        ${args.session_id ? 'AND id = ?5' : 'AND ?5 IS NULL'} ${args.status ? 'AND status = ?6' : 'AND ?6 IS NULL'}
        AND (started_at_ms, id) > (?7, ?8) ORDER BY started_at_ms, id LIMIT ?9`,
     )
     .bind(
       ctx.ownerId,
+      eventId,
       range.startMs,
       range.endMs,
-      asOf,
       args.session_id ?? null,
       args.status ?? null,
       afterStart,
       afterId,
       limit + 1,
     )
-    .all<SessionRow>()
+    .all<SessionSnapshot>()
 
-  const open = await openCandidates(db, ctx.ownerId)
+  const open = sessions.results.some((s) => s.status === 'open')
+    ? await db
+        .prepare(`${SESSION_SNAPSHOT} SELECT id FROM sessions WHERE status = 'open' LIMIT 2`)
+        .bind(ctx.ownerId, eventId)
+        .all()
+    : null
   const workouts = []
   let entryBudget = HISTORY_MAX_ENTRIES
   let bytesUsed = 0
-  let lastSession: SessionRow | null = null
+  let lastSession: SessionSnapshot | null = null
   const pageSessions = sessions.results.slice(0, limit)
   let more = sessions.results.length > limit
   for (const [index, session] of pageSessions.entries()) {
@@ -1200,12 +1266,14 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
       .prepare(
         `SELECT ev.entry_id, ev.version, ev.supersedes_version, ev.state, ev.sequence, ev.occurred_at,
                 ev.raw_text, ev.entry_json
-         FROM workout_entry_versions ev WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND ev.created_at <= ?3
+         FROM workout_entry_versions ev JOIN workout_events e ON e.id = ev.event_id
+         WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND e.resulting_revision <= ?3
          ${
            args.include_superseded
              ? ''
              : `AND ev.state = 'active' AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x
-                WHERE x.entry_id = ev.entry_id AND x.created_at <= ?3)`
+                JOIN workout_events xe ON xe.id = x.event_id
+                WHERE x.entry_id = ev.entry_id AND xe.resulting_revision <= ?3)`
 }
          AND (ev.sequence, ev.version) > (?4, ?5)
          AND (?6 IS NULL OR json_extract(ev.entry_json, '$.exercise_id') = ?6)
@@ -1215,7 +1283,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
       .bind(
         session.id,
         ctx.ownerId,
-        asOf,
+        session.revision,
         afterSeq,
         afterVersion,
         args.exercise_id ?? null,
@@ -1231,7 +1299,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     // 条目数与字节双重预算：会话对象（notes 可达 4096 字）与每条 raw_text 都计入，避免整页超过响应上限。
     const sessionView = toSession(
       session,
-      session.status === 'open' && (open.length > 1 || !autoEligible(session, now)),
+      session.status === 'open' && (open?.results.length === 2 || !autoEligible(session, asOf)),
     )
     const sessionSize = byteLength(JSON.stringify(sessionView)) + 2048 // 另留 entry_cursor 与外壳的余量
     if (workouts.length > 0 && bytesUsed + sessionSize > PAGE_BYTE_BUDGET) {
@@ -1274,7 +1342,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
             ctx.ownerId,
             'get_workout_history:entries',
             entryQuery,
-            { snapshot: asOf, key: [session.id, lastEntry.sequence, lastEntry.version] },
+            { snapshot: asOf, key: [session.id, lastEntry.sequence, lastEntry.version, eventId] },
             now,
           )
         : null
@@ -1297,7 +1365,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
           ctx.ownerId,
           'get_workout_history',
           query,
-          { snapshot: asOf, key: [lastSession.started_at_ms, lastSession.id] },
+          { snapshot: asOf, key: [lastSession.started_at_ms, lastSession.id, eventId] },
           now,
         )
       : null
