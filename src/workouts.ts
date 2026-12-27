@@ -473,11 +473,10 @@ function autoEligible(session: SessionRow, nowMs: number): boolean {
   )
 }
 
-async function openSessions(db: D1Database, ownerId: string): Promise<SessionRow[]> {
+/** 自动选择只需要区分零场、一场和多场。 */
+async function openCandidates(db: D1Database, ownerId: string): Promise<SessionRow[]> {
   const rows = await db
-    .prepare(
-      "SELECT * FROM workout_sessions WHERE owner_id = ? AND status = 'open' ORDER BY started_at_ms, id",
-    )
+    .prepare("SELECT * FROM workout_sessions WHERE owner_id = ? AND status = 'open' LIMIT 2")
     .bind(ownerId)
     .all<SessionRow>()
   return rows.results
@@ -587,7 +586,7 @@ export async function recordWorkoutEvent(args: RecordArgs, ctx: ToolContext): Pr
         session = await loadSession(db, ctx.ownerId, args.session_id)
         if (session.status !== 'open') throw new KtError('SESSION_FINALIZED')
       } else {
-        const opens = await openSessions(db, ctx.ownerId)
+        const opens = await openCandidates(db, ctx.ownerId)
         if (opens.length > 1) throw new KtError('SESSION_AMBIGUOUS')
         if (opens.length === 1) {
           const only = opens[0] as SessionRow
@@ -649,7 +648,7 @@ export async function recordWorkoutEvent(args: RecordArgs, ctx: ToolContext): Pr
         }`,
         explainConflict: async () => {
           if (session) return conflictFor(db, ctx.ownerId, sessionId, currentRevision, 'open')
-          const now = await openSessions(db, ctx.ownerId)
+          const now = await openCandidates(db, ctx.ownerId)
           if (now.length === 1)
             return new KtError('REVISION_CONFLICT', { currentRevision: (now[0] as SessionRow).revision })
           return new KtError(now.length > 1 ? 'SESSION_AMBIGUOUS' : 'STORAGE_FAILED', {
@@ -1060,17 +1059,29 @@ export async function getOpenWorkoutSessions(
         ctx.deps.now(),
       )
     : null
-  const all = await openSessions(ctx.env.DB, ctx.ownerId)
   const now = ctx.deps.now()
-  const [afterStart, afterId] = state ? [Number(state.key[0]), String(state.key[1])] : [-1, '']
-  const remaining = all.filter(
-    (s) => s.started_at_ms > afterStart || (s.started_at_ms === afterStart && s.id > afterId),
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT s.*, (SELECT COUNT(*) FROM workout_sessions WHERE owner_id = ?1 AND status = 'open') AS total
+     FROM workout_sessions s WHERE s.owner_id = ?1 AND s.status = 'open'
+     ${state ? 'AND (s.started_at_ms, s.id) > (?3, ?4)' : ''}
+     ORDER BY s.started_at_ms, s.id LIMIT ?2`,
   )
-  const page = remaining.slice(0, limit)
-  const data = page.map((s) => toSession(s, all.length > 1 || !autoEligible(s, now)))
-  const last = page.at(-1)
+    .bind(ctx.ownerId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
+    .all<SessionRow & { total: number }>()
+  const total = results[0]?.total ?? 0
+  const data = []
+  let bytes = 2
+  for (const row of results) {
+    if (data.length === limit) break
+    const view = toSession(row, total > 1 || !autoEligible(row, now))
+    const size = byteLength(JSON.stringify(view)) + (data.length ? 1 : 0)
+    if (data.length && bytes + size > PAGE_BYTE_BUDGET) break
+    data.push(view)
+    bytes += size
+  }
+  const last = results[data.length - 1]
   const nextCursor =
-    remaining.length > limit && last
+    results.length > data.length && last
       ? await encodeCursor(
           ctx.env,
           ctx.ownerId,
@@ -1083,7 +1094,7 @@ export async function getOpenWorkoutSessions(
   return {
     data,
     nextCursor,
-    summary: data.length === 0 ? '没有未结束的训练会话。' : `有 ${all.length} 个未结束的训练会话。`,
+    summary: data.length === 0 ? '没有未结束的训练会话。' : `有 ${total} 个未结束的训练会话。`,
   }
 }
 
@@ -1156,7 +1167,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     )
     .all<SessionRow>()
 
-  const open = await openSessions(db, ctx.ownerId)
+  const open = await openCandidates(db, ctx.ownerId)
   const workouts = []
   let entryBudget = HISTORY_MAX_ENTRIES
   let bytesUsed = 0

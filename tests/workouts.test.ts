@@ -724,6 +724,46 @@ describe('训练事实：计划/否定不入库、状态机与纠错', () => {
 })
 
 describe('审查回归：训练历史分页与输入', () => {
+  it('未结束会话按字节分页，同一开始时间的会话逐次取回且不重复', async () => {
+    const { ctx } = setup()
+    const ids: string[] = []
+    for (let i = 0; i < 17; i++) {
+      const { session_id } = (await record(ctx, {})).data as Loose
+      ids.push(session_id)
+      await finalizeWorkoutSession(
+        {
+          idempotency_key: key(),
+          expected_revision: 1,
+          session_id,
+          ended_at: at('19:30'),
+          raw_text: '练完了',
+          notes: '𠀀'.repeat(4096),
+        },
+        ctx,
+      )
+    }
+    for (const session_id of ids) {
+      await reopenWorkoutSession(
+        { idempotency_key: key(), expected_revision: 2, session_id, raw_text: '继续练' },
+        ctx,
+      )
+    }
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const page = await getOpenWorkoutSessions({ cursor }, ctx)
+      expect(new TextEncoder().encode(JSON.stringify(page.data)).byteLength).toBeLessThanOrEqual(200 * 1024)
+      expect(page.summary).toContain('17')
+      for (const session of page.data as Loose[]) {
+        expect(session.selection_required).toBe(true)
+        seen.push(session.session_id)
+      }
+      expect(seen.length).toBeLessThanOrEqual(ids.length)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    expect(seen).toEqual(ids.sort())
+  })
+
   it('按动作筛选时，一页里全不匹配也返回下一页游标，后续页能取到匹配的会话', async () => {
     const { ctx } = setup()
     const a = (await record(ctx, { occurred_at: at('09:00'), raw_text: '做完坐姿划船', entries: [row] }))
