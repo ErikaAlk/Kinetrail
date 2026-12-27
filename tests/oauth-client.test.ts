@@ -21,7 +21,6 @@ const authEnv = {
 
 const CHATGPT_REDIRECT_URI = 'https://chatgpt.com/connector_platform_oauth_redirect'
 
-// testDeps 的 fetch 直接抛错：任何一次上游抓取都会让请求失败，用来证明不再访问 chatgpt.com。
 const worker = createWorker(testDeps())
 
 let ipCounter = 0
@@ -72,7 +71,22 @@ describe('ChatGPT 客户端身份', () => {
     expect(response.headers.get('location')?.startsWith(`${IDP}/authorize?`)).toBe(true)
   })
 
-  it('发现文档广告动态注册，不再广告 CIMD', async () => {
+  it('静态登记更新回调地址时保留首次登记时间，旧地址失效', async () => {
+    const key = `client:${CHATGPT_CLIENT_ID}`
+    const oldUri = 'https://chatgpt.com/old-callback'
+    await env.OAUTH_KV.put(
+      key,
+      JSON.stringify({ clientId: CHATGPT_CLIENT_ID, redirectUris: [oldUri], registrationDate: 123 }),
+    )
+    expect((await authorize(CHATGPT_CLIENT_ID, CHATGPT_REDIRECT_URI)).status).toBe(302)
+    expect((await authorize(CHATGPT_CLIENT_ID, oldUri)).status).toBe(400)
+    expect(await env.OAUTH_KV.get(key, 'json')).toMatchObject({
+      registrationDate: 123,
+      redirectUris: [CHATGPT_REDIRECT_URI],
+    })
+  })
+
+  it('发现文档声明支持动态注册并关闭 CIMD', async () => {
     const metadata = await (await call(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json<
       Record<string, unknown>
     >()

@@ -8,6 +8,7 @@ import type {
   ClientRegistrationCallbackOptions,
   ClientRegistrationCallbackResult,
 } from '@cloudflare/workers-oauth-provider'
+import { canonicalStringify } from './util'
 
 export const CHATGPT_CLIENT_ID = 'https://chatgpt.com/oauth/client.json'
 export const REGISTER_PATH = '/oauth/register'
@@ -29,11 +30,16 @@ const CHATGPT_CLIENT_RECORD = {
   authMethodExplicit: true,
 }
 
-/** 把已知客户端写进 KV（键为 `client:<clientId>`），已存在则不动。 */
+/** 只同步静态客户端，配置一致时跳过写入。 */
 export async function ensureStaticClients(kv: KVNamespace, nowMs: number): Promise<void> {
   const key = `client:${CHATGPT_CLIENT_ID}`
-  if ((await kv.get(key)) !== null) return
-  await kv.put(key, JSON.stringify({ ...CHATGPT_CLIENT_RECORD, registrationDate: Math.floor(nowMs / 1000) }))
+  const stored = await kv.get<{ registrationDate?: number }>(key, 'json')
+  const registrationDate = stored?.registrationDate
+  const record = {
+    ...CHATGPT_CLIENT_RECORD,
+    registrationDate: Number.isSafeInteger(registrationDate) ? registrationDate : Math.floor(nowMs / 1000),
+  }
+  if (canonicalStringify(stored) !== canonicalStringify(record)) await kv.put(key, JSON.stringify(record))
 }
 
 function trustedRedirectUri(uri: string): boolean {

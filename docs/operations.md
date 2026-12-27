@@ -197,7 +197,7 @@ npx wrangler d1 execute kinetrail --remote --command "SELECT dataset, path, valu
 
 现在的做法：
 
-- `src/clients.ts` 里静态登记 ChatGPT 客户端，键为 `client:https://chatgpt.com/oauth/client.json`，由 Worker 在 `/authorize` 与 `/oauth/token` 之前写入 KV（已存在就不动）。记录形状必须与安装的 Provider 版本一致，升级 Provider 后重新核对。
+- `src/clients.ts` 里静态登记 ChatGPT 客户端，键为 `client:https://chatgpt.com/oauth/client.json`。Worker 在处理 `/authorize` 与 `/oauth/token` 前检查 KV，缺失时创建，配置变化时更新并保留首次登记时间。记录形状必须与安装的 Provider 版本一致，升级 Provider 后重新核对。
 - 其余客户端走 `/oauth/register`（RFC 7591 动态注册），`registrationPolicy` 只接受 `https://*.chatgpt.com` 的回调地址，注册的客户端不设过期时间。
 - 排查顺序：`curl -s -X POST <PUBLIC_ORIGIN>/oauth/token -d 'grant_type=authorization_code&code=x&client_id=https%3A%2F%2Fchatgpt.com%2Foauth%2Fclient.json'` 返回 `invalid_client` 说明客户端记录没写进 KV；返回别的错误说明记录已在，问题在别处。
 
