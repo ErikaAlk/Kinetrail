@@ -875,6 +875,38 @@ describe('审查回归：训练历史分页与输入', () => {
     expect((await getOpenWorkoutSessions({}, ctx)).summary).toContain('16')
   })
 
+  it('训练趋势仅统计当前版本中同时匹配动作和器械的记录', async () => {
+    const { ctx } = setup()
+    const target = { ...pulldown, exercise_id: 'pull', equipment_ref: 'a' }
+    const other = { ...target, equipment_ref: 'b' }
+    const saved = (
+      await record(ctx, { entries: [target, other, { ...row, exercise_id: 'row', equipment_ref: 'a' }] })
+    ).data as Loose
+    const groups = async () => {
+      const trend = await getTrainingTrend(
+        { ...RANGE, interval: 'month', exercise_id: 'pull', equipment_ref: 'a' },
+        ctx,
+      )
+      return (trend.data as Loose).points.find(
+        (p: Loose) => p.group_key === 'all' && p.metric === 'working_sets',
+      )
+    }
+    expect(await groups()).toMatchObject({ value: 3 })
+    await amendWorkoutEntry(
+      {
+        idempotency_key: key(),
+        expected_revision: 1,
+        session_id: saved.session_id,
+        entry_id: saved.entry_ids[0],
+        raw_text: '更正为器械 B',
+        replacement: other,
+        state: 'active',
+      },
+      ctx,
+    )
+    expect(await groups()).toMatchObject({ value: 0 })
+  })
+
   it('按动作筛选时，一页里全不匹配也返回下一页游标，后续页能取到匹配的会话', async () => {
     const { ctx } = setup()
     const a = (await record(ctx, { occurred_at: at('09:00'), raw_text: '做完坐姿划船', entries: [row] }))

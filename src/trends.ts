@@ -8,6 +8,8 @@ import { readStoredEntry, type StoredEntry } from './workouts'
 export const BODY_FORMULA_VERSION = 'trend_v1'
 export const TRAINING_FORMULA_VERSION = 'training_v1'
 const MAX_POINTS = 1000
+const TRAINING_TOTALS_PER_PERIOD = 7
+const POINTS_PER_SERIES = 4
 const MAX_DAYS = { day: 366, week: 104 * 7, month: 60 * 31 } as const
 type Interval = keyof typeof MAX_DAYS
 
@@ -369,6 +371,8 @@ export function computeTrainingTrend(
 ): TrendPoint[] {
   const tz = range.timezone
   const out: TrendPoint[] = []
+  let pointCount = windows.length * TRAINING_TOTALS_PER_PERIOD
+  assertPointBudget(pointCount)
   for (const period of windows) {
     const inPeriod = items.filter((i) => i.occurredMs >= period.startMs && i.occurredMs < period.endMs)
     const base = period.clipped ? ['partial_period'] : []
@@ -451,7 +455,12 @@ export function computeTrainingTrend(
         }
         if (!includeSeries) return
         const { key, flags } = seriesKey(item, basis)
-        const s = series.get(key) ?? {
+        const existing = series.get(key)
+        if (!existing) {
+          pointCount += POINTS_PER_SERIES
+          assertPointBudget(pointCount)
+        }
+        const s = existing ?? {
           flags: new Set<string>(),
           volume: 0,
           sets: 0,
@@ -566,9 +575,11 @@ async function trainingItems(
     `SELECT ev.session_id, ev.occurred_at_ms, ev.entry_json, s.status, s.facility FROM workout_entry_versions ev
      JOIN workout_sessions s ON s.id = ev.session_id
      WHERE ev.owner_id = ?1 AND ev.occurred_at_ms >= ?2 AND ev.occurred_at_ms < ?3 AND ev.state = 'active'
-     AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x WHERE x.entry_id = ev.entry_id)`,
+     AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x WHERE x.entry_id = ev.entry_id)
+     AND (?4 IS NULL OR json_extract(ev.entry_json, '$.exercise_id') = ?4)
+     AND (?5 IS NULL OR json_extract(ev.entry_json, '$.equipment_ref') = ?5)`,
   )
-    .bind(ctx.ownerId, range.startMs, range.endMs)
+    .bind(ctx.ownerId, range.startMs, range.endMs, filters.exercise_id ?? null, filters.equipment_ref ?? null)
     .all<{
       session_id: string
       occurred_at_ms: number
@@ -576,19 +587,13 @@ async function trainingItems(
       status: string
       facility: string | null
     }>()
-  return rows.results
-    .map((r) => ({
-      sessionId: r.session_id,
-      sessionOpen: r.status === 'open',
-      sessionFacility: r.facility,
-      occurredMs: r.occurred_at_ms,
-      entry: readStoredEntry(r.entry_json),
-    }))
-    .filter(
-      (i) =>
-        (!filters.exercise_id || i.entry.exercise_id === filters.exercise_id) &&
-        (!filters.equipment_ref || i.entry.equipment_ref === filters.equipment_ref),
-    )
+  return rows.results.map((r) => ({
+    sessionId: r.session_id,
+    sessionOpen: r.status === 'open',
+    sessionFacility: r.facility,
+    occurredMs: r.occurred_at_ms,
+    entry: readStoredEntry(r.entry_json),
+  }))
 }
 
 interface TrainingTrendArgs {
@@ -605,6 +610,7 @@ export async function getTrainingTrend(args: TrainingTrendArgs, ctx: ToolContext
   if (args.cursor) throw new KtError('CURSOR_INVALID')
   const { interval, range } = parseTrendRange(args)
   const windows = periods(range, interval)
+  assertPointBudget(windows.length * TRAINING_TOTALS_PER_PERIOD)
   const items = await trainingItems(ctx, range, args)
   const points = computeTrainingTrend(items, range, interval, true, windows)
   assertPointBudget(points.length)
@@ -635,7 +641,9 @@ export async function getProgressOverview(
   if (args.cursor) throw new KtError('CURSOR_INVALID')
   const { interval, range } = parseTrendRange(args)
   const windows = periods(range, interval)
-  assertPointBudget(windows.length * (BODY_METRICS.length * (interval === 'day' ? 2 : 3) + 7))
+  assertPointBudget(
+    windows.length * (BODY_METRICS.length * (interval === 'day' ? 2 : 3) + TRAINING_TOTALS_PER_PERIOD),
+  )
   const { snap, samples } = await bodySamples(
     ctx,
     lookbackStart(range, interval),
