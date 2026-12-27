@@ -374,10 +374,12 @@ export function computeTrainingTrend(
     let volumeMissing = 0
     let cardioSeconds = 0
     let cardioSegments = 0
+    let durationSamples = 0
+    let distanceSamples = 0
     let cardioDistance = 0
-    let distanceMissing = 0
     const volumeDays = new Set<string>()
-    const cardioDays = new Set<string>()
+    const durationDays = new Set<string>()
+    const distanceDays = new Set<string>()
     const series = new Map<
       string,
       {
@@ -397,13 +399,17 @@ export function computeTrainingTrend(
       e.sets.forEach((set, index) => {
         const norm = e.normalized_sets[index]
         if (e.category === 'cardio') {
+          cardioSegments++
           if (set.duration_seconds !== undefined) {
             cardioSeconds += set.duration_seconds
-            cardioSegments++
-            cardioDays.add(day)
+            durationSamples++
+            durationDays.add(day)
           }
-          if (norm?.distance_m != null) cardioDistance += norm.distance_m
-          else if (set.distance_value !== undefined || set.distance_original) distanceMissing++
+          if (norm?.distance_m != null) {
+            cardioDistance += norm.distance_m
+            distanceSamples++
+            distanceDays.add(day)
+          }
           return
         }
         if (e.category !== 'strength') return
@@ -480,21 +486,21 @@ export function computeTrainingTrend(
     add(
       'all',
       'cardio_duration_seconds',
-      cardioSegments ? cardioSeconds : null,
+      durationSamples ? cardioSeconds : null,
       's',
-      cardioSegments,
-      cardioDays.size,
-      0,
+      durationSamples,
+      durationDays.size,
+      cardioSegments - durationSamples,
       provisional,
     )
     add(
       'all',
       'cardio_distance_m',
-      cardioDistance || null,
+      distanceSamples ? cardioDistance : null,
       'm',
-      cardioSegments,
-      cardioDays.size,
-      distanceMissing,
+      distanceSamples,
+      distanceDays.size,
+      cardioSegments - distanceSamples,
       provisional,
     )
     if (includeSeries) {

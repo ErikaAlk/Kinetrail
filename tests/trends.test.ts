@@ -192,6 +192,39 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(find(points, 'all', 'cardio_distance_m').value).toBe(3000)
   })
 
+  it('有氧时长和距离分别统计有效分段和日期，并保留明确记录的零距离', () => {
+    const segments = [
+      entry('s1', '2026-09-14T10:00:00Z', {
+        exercise_name_raw: '单车',
+        category: 'cardio',
+        sets: [{ duration_seconds: 300 }],
+      }),
+      entry('s3', '2026-09-16T10:00:00Z', {
+        exercise_name_raw: '单车',
+        category: 'cardio',
+        sets: [{ duration_seconds: 60 }],
+      }),
+      entry('s2', '2026-09-15T10:00:00Z', {
+        exercise_name_raw: '步行',
+        category: 'cardio',
+        sets: [{ distance_value: 0, distance_unit: 'm' }],
+      }),
+    ]
+    const result = computeTrainingTrend(segments, range, 'week', false)
+    expect(find(result, 'all', 'cardio_distance_m')).toMatchObject({
+      value: 0,
+      samples: 1,
+      valid_days: 1,
+      missing_count: 2,
+    })
+    expect(find(result, 'all', 'cardio_duration_seconds')).toMatchObject({
+      value: 360,
+      samples: 2,
+      valid_days: 2,
+      missing_count: 1,
+    })
+  })
+
   it('不同器械分开成序列；Epley 只用 2–10 次；器械未知时按会话隔离，不合并成一条曲线', () => {
     const a = find(points, 'series:高位下拉|健身房|器械a|unspecified', 'e1rm_epley_kg')
     expect(a.value).toBe(60) // 12 次不估算，10 次：45×(1+10/30)
