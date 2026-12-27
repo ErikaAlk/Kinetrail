@@ -239,8 +239,11 @@ function groupProblem(
   if (scaleAfterMs !== null && g.time_ms > scaleAfterMs) return 'HC_AFTER_CUTOVER'
   if (g.time_ms > nowMs + FUTURE_SKEW_MS) return 'HC_FUTURE_TIME'
   const types = new Set<string>()
+  const ids = new Set<string>()
   for (const r of g.records) {
     if (types.has(r.type)) return 'HC_DUPLICATE_TYPE'
+    if (ids.has(r.hc_id)) return 'HC_GROUP_CONFLICT'
+    ids.add(r.hc_id)
     types.add(r.type)
     if (r.type === 'weight' && !inRange('weight', r.value)) return 'HC_VALUE_OUT_OF_RANGE'
   }
@@ -258,17 +261,18 @@ export function mergeGroup(stored: HcGroup | undefined, incoming: IncomingGroup)
   }
   if (stored.zone_offset_seconds !== incoming.zone_offset_seconds) return 'HC_GROUP_CONFLICT'
   const records = [...stored.records]
+  const known = [...records, ...stored.deleted_records]
   for (const r of incoming.records) {
-    if (stored.deleted_records.some((x) => x.hc_id === r.hc_id)) continue
-    const same = records.find((x) => x.hc_id === r.hc_id)
+    const same = known.find((x) => x.hc_id === r.hc_id)
     if (same) {
       if (same.type !== r.type || same.value !== r.value || same.last_modified_ms !== r.last_modified_ms) {
         return 'HC_GROUP_CONFLICT'
       }
       continue
     }
-    if ([...records, ...stored.deleted_records].some((x) => x.type === r.type)) return 'HC_GROUP_CONFLICT'
+    if (known.some((x) => x.type === r.type)) return 'HC_GROUP_CONFLICT'
     records.push(r)
+    known.push(r)
   }
   return canonical({ ...stored, records })
 }
@@ -415,7 +419,7 @@ async function loadStored(
   ownerId: string,
   profileRef: string,
   keys: string[],
-  deletedIds: string[],
+  recordIds: string[],
   reportMinutes: number[],
 ): Promise<Map<string, HcGroup>> {
   const rows = await db
@@ -437,7 +441,7 @@ async function loadStored(
       ownerId,
       profileRef,
       JSON.stringify(keys),
-      JSON.stringify(deletedIds),
+      JSON.stringify(recordIds),
       JSON.stringify(reportMinutes.map((ms) => ms / 1000)),
     )
     .all<{ key: string; raw: string }>()
@@ -514,11 +518,35 @@ export async function ingestHealthConnect(
       incoming.delete(key)
     }
     // 读取在拿到 lease 之后：合并基于的已存版本不会被并发推送改掉。
-    const stored = await loadStored(db, ownerId, profileRef, [...incoming.keys()], deletedIds, [
-      ...reports.keys(),
-    ])
+    const ids = new Set(deletedIds)
+    for (const g of incoming.values()) for (const r of g.records) ids.add(r.hc_id)
+    const stored = await loadStored(
+      db,
+      ownerId,
+      profileRef,
+      [...incoming.keys()],
+      [...ids],
+      [...reports.keys()],
+    )
+    // 已发布的归属优先。新标识被多组争用时拒绝所有争用组，避免结果取决于请求顺序。
+    const owners = new Map<string, string | null>()
+    const claim = (id: string, key: string) => {
+      if (!owners.has(id)) owners.set(id, key)
+      else if (owners.get(id) !== key) owners.set(id, null)
+    }
+    for (const [key, g] of stored) {
+      for (const r of [...g.records, ...g.deleted_records]) claim(r.hc_id, key)
+    }
+    const published = new Set(owners.keys())
+    for (const [key, g] of incoming) {
+      for (const r of g.records) if (!published.has(r.hc_id)) claim(r.hc_id, key)
+    }
     const next = new Map<string, HcGroup>()
     for (const [key, g] of incoming) {
+      if (g.records.some((r) => owners.get(r.hc_id) !== key)) {
+        result.rejected.push({ time_ms: g.time_ms, code: 'HC_GROUP_CONFLICT' })
+        continue
+      }
       const merged = mergeGroup(stored.get(key), g)
       if (typeof merged === 'string') result.rejected.push({ time_ms: g.time_ms, code: merged })
       else next.set(key, merged)

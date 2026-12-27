@@ -153,6 +153,49 @@ describe('Health Connect 推送：合并与发布', () => {
     expect(await versionCount(owner)).toBe(2)
   })
 
+  it('同一标识不能同时属于两个类型或两次称重，其他有效组照常写入', async () => {
+    const owner = crypto.randomUUID()
+    const groups = [
+      group(T1, [rec(1, 'weight', 70), rec(1, 'body_fat', 20)]),
+      group(T1 + 1000, [rec(2, 'weight', 71)]),
+      group(T1 + 2000, [rec(2, 'weight', 72)]),
+      group(T1 + 3000, [rec(3, 'weight', 73)]),
+    ]
+    expect(await ingest(owner, payload(groups))).toMatchObject({
+      accepted: 1,
+      rejected: groups.slice(0, 3).map((g) => ({ time_ms: g.time_ms, code: 'HC_GROUP_CONFLICT' })),
+    })
+    expect(await versionCount(owner)).toBe(1)
+  })
+
+  it('已发布和已删除的标识都不能在其他时刻重新使用', async () => {
+    const owner = crypto.randomUUID()
+    const original = group(T1, REAL)
+    const conflict = group(T1 + 1000, [rec(1, 'weight', 75)])
+    await ingest(owner, payload([original]))
+    const rejected = [{ time_ms: conflict.time_ms, code: 'HC_GROUP_CONFLICT' }]
+    expect(await ingest(owner, payload([conflict, original]))).toMatchObject({
+      accepted: 0,
+      unchanged: 1,
+      rejected,
+    })
+    await ingest(owner, payload([], [uuid(1)]))
+    expect(await ingest(owner, payload([conflict]))).toMatchObject({ accepted: 0, rejected })
+    expect(await summaries(owner)).toEqual([])
+  })
+
+  it('已删除的记录变更类型、数值或修改时间时整组拒绝', async () => {
+    const owner = crypto.randomUUID()
+    await ingest(owner, payload([group(T1, [rec(1, 'weight', 70), rec(2, 'body_fat', 20)])]))
+    await ingest(owner, payload([], [uuid(2)]))
+    const changes = [rec(2, 'body_water_mass', 20), rec(2, 'body_fat', 21), rec(2, 'body_fat', 20, T1)]
+    for (const changed of changes) {
+      const result = await ingest(owner, payload([group(T1, [changed, rec(3, 'bone_mass', 3)])]))
+      expect(result).toMatchObject({ accepted: 0, rejected: [{ code: 'HC_GROUP_CONFLICT' }] })
+    }
+    expect(await versionCount(owner)).toBe(2)
+  })
+
   it('删除：只移出对应记录，删体重即整次作废；已删 id 不再接收，未知 id 只计数', async () => {
     const owner = crypto.randomUUID()
     await ingest(owner, payload([group(T1, REAL)]))
