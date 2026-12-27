@@ -33,8 +33,12 @@ import click.erikaalk.kinetrail.hc.report.ReportFormat
  */
 @Composable
 fun SettingsScreen(state: AppState, actions: AppActions) {
+    val backupContext = androidx.compose.ui.platform.LocalContext.current
     var editingToken by remember { mutableStateOf(false) }
     KtPage(Screen.Settings.title, bottomExtra = TabBarRoom) {
+        GroupGap()
+        CoListItem("云端备份", CoCardPosition.Full, trailing = CoTrailing.Arrow,
+            onClick = { click.erikaalk.backup.CloudBackup.open(backupContext) })
         GroupGap()
         // 设置页自己不当首页：打开 App 就停在设置里没有用
         val homes = TABS.filter { it.screen != Screen.Settings }
