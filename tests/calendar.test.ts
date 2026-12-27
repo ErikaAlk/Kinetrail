@@ -172,12 +172,15 @@ describe('日历读取入口', () => {
       'from=2026-09-30&to=2026-09-01',
       'from=2026-01-01&to=2026-12-31',
       'from=2026-08-01&to=2026-10-02',
+      'from=2011-12-01&to=2012-02-01&tz=Pacific/Apia',
       'from=2026-09-01&to=2026-09-30&tz=Mars/Olympus',
     ]) {
       expect((await get(ownerId, query)).status, query).toBe(400)
     }
     // 含首含尾 62 天整好在上限内，63 天超了（上一组里的 8-01 → 10-02）
     expect((await get(ownerId, 'from=2026-08-01&to=2026-10-01')).status).toBe(200)
+    expect((await get(ownerId, 'from=2011-12-01&to=2012-01-31&tz=Pacific/Apia')).status).toBe(200)
+    expect((await get(ownerId, 'from=9999-12-31&to=9999-12-31')).status).toBe(200)
   })
 
   it('按自然日返回训练与体测，热量按天累加', async () => {

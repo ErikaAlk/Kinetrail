@@ -2,6 +2,7 @@
 // 鉴权复用 Health Connect 推送令牌（同一台手机、同一个密钥）；只读已发布快照（VISIBLE），不触发任何同步。
 // 输出过 findSecretPath，与 MCP 只读工具同一条底线；日志只经 logEvent。
 
+import { Temporal } from '@js-temporal/polyfill'
 import type { Deps } from './mcp'
 import { DELETABLE_SOURCE } from './purge'
 import { readSnapshot, toSummary, type VersionRow, VISIBLE } from './queries'
@@ -15,7 +16,6 @@ import {
   localDate,
   logEvent,
   sha256Hex,
-  zonedMidnight,
 } from './util'
 
 export const CALENDAR_PATH = '/app/calendar'
@@ -27,7 +27,6 @@ const MAX_DAYS = 62
 const MAX_SESSIONS = 200
 const MAX_ENTRIES = 600
 const MAX_MEASUREMENTS = 400
-const DAY_MS = 86_400_000
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -70,12 +69,6 @@ interface EntryView {
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })
 
-/** 日期串加一个自然日（按日历算，不受时区影响）。 */
-function nextDay(date: string): string {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
-  return localDate(Date.UTC(y, m - 1, d) + DAY_MS, 'UTC')
-}
-
 const realDate = (date: string) => {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number]
   return localDate(Date.UTC(y, m - 1, d), 'UTC') === date
@@ -96,10 +89,11 @@ function parseWindow(url: URL): Window | null {
   const timezone = url.searchParams.get('tz') || DEFAULT_TIMEZONE
   if (!DATE.test(from) || !DATE.test(to) || !realDate(from) || !realDate(to)) return null
   if (!isValidTimeZone(timezone) || from > to) return null
-  const startMs = zonedMidnight(from, timezone)
-  const endMs = zonedMidnight(nextDay(to), timezone)
-  // 含首含尾 MAX_DAYS 天；多给两小时容纳夏令时那天的偏移。
-  if (endMs - startMs > MAX_DAYS * DAY_MS + 2 * 3600_000) return null
+  const first = Temporal.PlainDate.from(from)
+  const after = Temporal.PlainDate.from(to).add({ days: 1 })
+  if (first.until(after).days > MAX_DAYS) return null
+  const startMs = first.toZonedDateTime(timezone).epochMilliseconds
+  const endMs = after.toZonedDateTime(timezone).epochMilliseconds
   return { from, to, timezone, startMs, endMs }
 }
 
