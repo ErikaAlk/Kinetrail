@@ -6,8 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.URLDecoder
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 
 /**
  * 解析与格式化的单测。读的是服务端测试写死的那份响应（`tests/fixtures/calendar-response.json`），
@@ -16,6 +18,13 @@ import java.time.YearMonth
 class CalendarDataTest {
 
     private val range = parseCalendar(File("../../tests/fixtures/calendar-response.json").readText())
+
+    @Test
+    fun `查询参数保留时区名称中的加号`() {
+        val day = LocalDate.of(2026, 9, 15)
+        val query = calendarQuery(day, day, ZoneId.of("Etc/GMT+5"))
+        assertEquals("from=2026-09-15&to=2026-09-15&tz=Etc/GMT+5", URLDecoder.decode(query, "UTF-8"))
+    }
 
     @Test
     fun `跨日训练按日历时区显示起止时间`() {

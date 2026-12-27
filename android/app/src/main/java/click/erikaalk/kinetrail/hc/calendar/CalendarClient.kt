@@ -11,12 +11,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 
 private const val ENDPOINT = "$KINETRAIL_ORIGIN/app/calendar"
 private const val DELETE_ENDPOINT = "$KINETRAIL_ORIGIN/app/measurements/delete"
+
+internal fun calendarQuery(from: LocalDate, to: LocalDate, zone: ZoneId) =
+    "from=$from&to=$to&tz=${URLEncoder.encode(zone.id, "UTF-8")}"
 
 /** 物理删除一次称重。服务端删完才返回；失败抛 [PushException]，消息直接给界面看。 */
 suspend fun postDeleteMeasurement(token: String, recordId: String): Unit = withContext(Dispatchers.IO) {
@@ -60,7 +64,7 @@ suspend fun fetchCalendar(token: String, month: YearMonth, zone: ZoneId = ZoneId
 
 suspend fun fetchCalendar(token: String, from: LocalDate, to: LocalDate, zone: ZoneId): Pair<String, CalendarRange> =
     withContext(Dispatchers.IO) {
-        val url = URL("$ENDPOINT?from=$from&to=$to&tz=$zone")
+        val url = URL("$ENDPOINT?${calendarQuery(from, to, zone)}")
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
