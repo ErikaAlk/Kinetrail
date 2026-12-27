@@ -10,6 +10,8 @@ import {
   getOpenWorkoutSessions,
   getWorkoutHistory,
   getWriteReceipt,
+  normalizeEntry,
+  readStoredEntry,
   recordWorkoutEvent,
   reopenWorkoutSession,
   startWorkoutSession,
@@ -152,6 +154,57 @@ describe('训练事实：开始、多轮追加、逐组与有氧', () => {
     expect(workout.entries[2].entry.sets).toEqual(treadmill.sets)
     expect(workout.entries[2].entry.normalized_sets[0].distance_m).toBe(3000)
     expect(workout.entries[0].entry.normalization_version).toBe('1')
+  })
+
+  it('写入和读取历史记录时均保留辅助负重原文并排除负载负值', () => {
+    const entry = normalizeEntry({
+      ...pulldown,
+      sets: [{ load_original: { value: -15, unit: 'kg' }, reps: 8 }],
+    })
+    expect(entry.normalized_sets[0]?.load_kg).toBeNull()
+    const previous = JSON.stringify({
+      ...entry,
+      normalized_sets: [
+        { ...entry.normalized_sets[0], load_kg: -15, quality_flags: ['converted_from_original'] },
+      ],
+    })
+    expect(readStoredEntry(previous)).toEqual(entry)
+  })
+
+  it('辅助负重保留负号原文，空白、负值和换算溢出不作为有效测量', async () => {
+    const { ctx } = setup()
+    const sets = [
+      {
+        load_original: { value: -15, unit: 'kg' },
+        load_basis: 'assisted',
+        assistance_value: 15,
+        assistance_unit: 'kg',
+        reps: 8,
+      },
+      { load_original: { value: '  ', unit: 'kg' }, reps: 3 },
+      { load_original: { value: '-5', unit: 'kg' }, reps: 4 },
+      { load_original: { value: '0', unit: 'kg' }, reps: 2 },
+    ]
+    await record(ctx, {
+      raw_text: '完成辅助引体和跑步',
+      entries: [
+        { ...pulldown, sets },
+        { ...treadmill, sets: [{ distance_original: { value: '1e308', unit: 'km' } }] },
+      ],
+    })
+    const [workout] = await history(ctx)
+    const [strength, cardio] = workout.entries
+    expect(strength.entry.sets).toEqual(sets)
+    const normalized = strength.entry.normalized_sets
+    expect(normalized.map((s: Loose) => s.load_kg)).toEqual([null, null, null, 0])
+    expect(normalized[0].assistance_kg).toBe(15)
+    expect(normalized[0].quality_flags).toContain('invalid_original_value')
+    expect(cardio.entry.normalized_sets[0].quality_flags).toContain('invalid_original_value')
+    const trend = (await getTrainingTrend({ ...RANGE, interval: 'day' }, ctx)).data as Loose
+    const volume = trend.points.find(
+      (p: Loose) => p.group_key === 'all' && p.metric === 'volume_kg' && p.samples,
+    )
+    expect(volume).toMatchObject({ value: 0, samples: 1, missing_count: 2 })
   })
 
   it('未知单位与辅助负重保留原值，标准化值为 null 并带标记；lb 按 0.45359237 换算', async () => {

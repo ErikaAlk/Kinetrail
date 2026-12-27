@@ -3,7 +3,7 @@
 import type { ToolContext, ToolOutcome } from './mcp'
 import { parseRange, type Range, readSnapshot, resolveProfile, VISIBLE } from './queries'
 import { addDays, isoInZone, KtError, localDate, zonedMidnight } from './util'
-import type { StoredEntry } from './workouts'
+import { readStoredEntry, type StoredEntry } from './workouts'
 
 export const BODY_FORMULA_VERSION = 'trend_v1'
 export const TRAINING_FORMULA_VERSION = 'training_v1'
@@ -556,7 +556,7 @@ async function trainingItems(
       sessionOpen: r.status === 'open',
       sessionFacility: r.facility,
       occurredMs: r.occurred_at_ms,
-      entry: JSON.parse(r.entry_json) as StoredEntry,
+      entry: readStoredEntry(r.entry_json),
     }))
     .filter(
       (i) =>

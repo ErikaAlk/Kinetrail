@@ -195,9 +195,23 @@ function convertOriginal(
   if (!original) return { value: null, flag: null }
   const unit = [original.unit.trim().toLowerCase(), original.unit.trim()].find((u) => Object.hasOwn(table, u))
   const factor = unit === undefined ? undefined : table[unit]
-  const numeric = typeof original.value === 'number' ? original.value : Number(original.value)
-  if (factor === undefined || !Number.isFinite(numeric)) return { value: null, flag: 'unknown_original_unit' }
-  return { value: numeric * factor, flag: 'converted_from_original' }
+  if (factor === undefined) return { value: null, flag: 'unknown_original_unit' }
+  const numeric = typeof original.value === 'number' ? original.value : Number(original.value.trim() || NaN)
+  const value = numeric * factor
+  if (!Number.isFinite(value) || value < 0) return { value: null, flag: 'invalid_original_value' }
+  return { value, flag: 'converted_from_original' }
+}
+
+/** 原始记录不可改写。读取含原值的旧记录时，用相同规则重新计算派生字段。 */
+export function readStoredEntry(json: string): StoredEntry {
+  const entry = JSON.parse(json) as StoredEntry
+  if (
+    entry.normalization_version === WORKOUT_NORMALIZATION_VERSION &&
+    entry.sets.some((set) => set.load_original || set.speed_original || set.distance_original)
+  ) {
+    return normalizeEntry(entry)
+  }
+  return entry
 }
 
 export function normalizeEntry(entry: EntryInput): StoredEntry {
@@ -1204,7 +1218,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
         state: row.state,
         occurred_at: row.occurred_at,
         raw_text: row.raw_text,
-        entry: JSON.parse(row.entry_json) as StoredEntry,
+        entry: readStoredEntry(row.entry_json),
       }
       const size = byteLength(JSON.stringify(item))
       if (bytesUsed + size > PAGE_BYTE_BUDGET && (page.length > 0 || workouts.length > 0)) break
