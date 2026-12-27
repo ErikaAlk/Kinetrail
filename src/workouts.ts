@@ -1076,20 +1076,25 @@ export async function getOpenWorkoutSessions(
       )
     : null
   const now = ctx.deps.now()
+  const asOf = state?.snapshot ?? now
+  const eventId = await snapshotEvent(ctx, state)
+  if (!eventId) return { data: [], nextCursor: null, summary: '没有未结束的训练会话。' }
   const { results } = await ctx.env.DB.prepare(
-    `SELECT s.*, (SELECT COUNT(*) FROM workout_sessions WHERE owner_id = ?1 AND status = 'open') AS total
-     FROM workout_sessions s WHERE s.owner_id = ?1 AND s.status = 'open'
-     ${state ? 'AND (s.started_at_ms, s.id) > (?3, ?4)' : ''}
-     ORDER BY s.started_at_ms, s.id LIMIT ?2`,
+    `${SESSION_SNAPSHOT}, opened AS (
+       SELECT *, COUNT(*) OVER () AS total FROM sessions WHERE status = 'open'
+     )
+     SELECT * FROM opened
+     ${state ? 'WHERE (started_at_ms, id) > (?4, ?5)' : ''}
+     ORDER BY started_at_ms, id LIMIT ?3`,
   )
-    .bind(ctx.ownerId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
-    .all<SessionRow & { total: number }>()
+    .bind(ctx.ownerId, eventId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
+    .all<SessionSnapshot & { total: number }>()
   const total = results[0]?.total ?? 0
   const data = []
   let bytes = 2
   for (const row of results) {
     if (data.length === limit) break
-    const view = toSession(row, total > 1 || !autoEligible(row, now))
+    const view = toSession(row, total > 1 || !autoEligible(row, asOf))
     const size = byteLength(JSON.stringify(view)) + (data.length ? 1 : 0)
     if (data.length && bytes + size > PAGE_BYTE_BUDGET) break
     data.push(view)
@@ -1103,7 +1108,7 @@ export async function getOpenWorkoutSessions(
           ctx.ownerId,
           'get_open_workout_sessions',
           query,
-          { snapshot: now, key: [last.started_at_ms, last.id] },
+          { snapshot: asOf, key: [last.started_at_ms, last.id, eventId] },
           now,
         )
       : null

@@ -843,6 +843,7 @@ describe('审查回归：训练历史分页与输入', () => {
       )
     }
     const seen: string[] = []
+    const lastId = ids.sort().at(-1)!
     let cursor: string | undefined
     do {
       const page = await getOpenWorkoutSessions({ cursor }, ctx)
@@ -850,12 +851,28 @@ describe('审查回归：训练历史分页与输入', () => {
       expect(page.summary).toContain('17')
       for (const session of page.data as Loose[]) {
         expect(session.selection_required).toBe(true)
+        expect(session.notes).toBe('𠀀'.repeat(4096))
+        expect(session.revision).toBe(3)
         seen.push(session.session_id)
+      }
+      if (!cursor) {
+        expect(page.nextCursor).toBeTruthy()
+        await finalizeWorkoutSession(
+          {
+            session_id: lastId,
+            idempotency_key: key(),
+            expected_revision: 3,
+            ended_at: at('19:45'),
+            raw_text: '练完了',
+          },
+          ctx,
+        )
       }
       expect(seen.length).toBeLessThanOrEqual(ids.length)
       cursor = page.nextCursor ?? undefined
     } while (cursor)
-    expect(seen).toEqual(ids.sort())
+    expect(seen).toEqual(ids)
+    expect((await getOpenWorkoutSessions({}, ctx)).summary).toContain('16')
   })
 
   it('按动作筛选时，一页里全不匹配也返回下一页游标，后续页能取到匹配的会话', async () => {
