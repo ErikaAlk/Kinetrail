@@ -188,7 +188,7 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
     expect(find(points, 'all', 'sessions').quality_flags).toContain('provisional_session')
     expect(find(points, 'all', 'training_days').value).toBe(4)
     expect(find(points, 'all', 'working_sets').value).toBe(7)
-    expect(find(points, 'all', 'warmup_sets').value).toBe(1)
+    expect(find(points, 'all', 'warmup_sets')).toMatchObject({ value: 1, valid_days: 1 })
     // 45×34 + 100lb×5 + 60×5 + 62.5×5；热身与自重不计
     expect(find(points, 'all', 'volume_kg').value).toBeCloseTo(1530 + 100 * 0.45359237 * 5 + 300 + 312.5, 9)
     expect(find(points, 'all', 'cardio_duration_seconds').value).toBe(1200)
@@ -214,6 +214,8 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
       }),
     ]
     const result = computeTrainingTrend(segments, range, 'week', false)
+    expect(find(result, 'all', 'working_sets').valid_days).toBe(0)
+    expect(find(result, 'all', 'warmup_sets').valid_days).toBe(0)
     expect(find(result, 'all', 'cardio_distance_m')).toMatchObject({
       value: 0,
       samples: 1,

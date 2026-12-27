@@ -378,6 +378,8 @@ export function computeTrainingTrend(
 
     let workingSets = 0
     let warmupSets = 0
+    const workingDays = new Set<string>()
+    const warmupDays = new Set<string>()
     let volume = 0
     let volumeSets = 0
     let volumeMissing = 0
@@ -430,9 +432,11 @@ export function computeTrainingTrend(
         if (e.category !== 'strength') return
         if (set.set_type === 'warmup') {
           warmupSets++
+          warmupDays.add(day)
           return
         }
         workingSets++
+        workingDays.add(day)
         const basis = set.load_basis ?? 'unspecified'
         const kg = norm?.load_kg ?? null
         const reps = set.reps ?? null
@@ -504,8 +508,8 @@ export function computeTrainingTrend(
     const provisional = hasOpenSession ? ['provisional_session'] : []
     add('all', 'sessions', sessions.size, 'count', inPeriod.length, days.size, 0, provisional)
     add('all', 'training_days', days.size, 'day', inPeriod.length, days.size, 0, provisional)
-    add('all', 'working_sets', workingSets, 'set', workingSets, days.size, 0, provisional)
-    add('all', 'warmup_sets', warmupSets, 'set', warmupSets, days.size, 0, provisional)
+    add('all', 'working_sets', workingSets, 'set', workingSets, workingDays.size, 0, provisional)
+    add('all', 'warmup_sets', warmupSets, 'set', warmupSets, warmupDays.size, 0, provisional)
     add('all', 'volume_kg', volumeSets ? volume : null, 'kg', volumeSets, volumeDays.size, volumeMissing, [
       'external_load_only',
       ...provisional,
