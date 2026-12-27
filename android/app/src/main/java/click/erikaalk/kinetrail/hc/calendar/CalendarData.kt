@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Locale
 
 data class TrainingSet(
@@ -72,6 +73,11 @@ private inline fun <T> JSONArray?.map(transform: (JSONObject) -> T): List<T> {
 
 fun parseCalendar(body: String): CalendarRange {
     val root = JSONObject(body)
+    val zone = root.stringOrNull("timezone")?.let { ZoneId.of(it) }
+    fun calendarTime(text: String?): OffsetDateTime? {
+        val instant = time(text) ?: return null
+        return if (zone == null) instant else instant.atZoneSameInstant(zone).toOffsetDateTime()
+    }
     val days = root.optJSONArray("days").map { day ->
         val date = LocalDate.parse(day.getString("date"))
         CalendarDay(
@@ -80,8 +86,8 @@ fun parseCalendar(body: String): CalendarRange {
             sessions = day.optJSONArray("sessions").map { s ->
                 TrainingSession(
                     status = s.optString("status", "finalized"),
-                    startedAt = time(s.stringOrNull("started_at")),
-                    endedAt = time(s.stringOrNull("ended_at")),
+                    startedAt = calendarTime(s.stringOrNull("started_at")),
+                    endedAt = calendarTime(s.stringOrNull("ended_at")),
                     durationSeconds = s.intOrNull("duration_seconds"),
                     caloriesKcal = s.doubleOrNull("calories_kcal"),
                     overallRpe = s.doubleOrNull("overall_rpe"),
@@ -111,7 +117,7 @@ fun parseCalendar(body: String): CalendarRange {
                 BodyMeasurement(
                     recordId = recordId,
                     deletable = recordId != null && m.optBoolean("deletable"),
-                    measuredAt = time(m.stringOrNull("measured_at")),
+                    measuredAt = calendarTime(m.stringOrNull("measured_at")),
                     metrics = metrics?.keys()?.asSequence()
                         ?.mapNotNull { key -> metrics.doubleOrNull(key)?.let { key to it } }
                         ?.toMap()
