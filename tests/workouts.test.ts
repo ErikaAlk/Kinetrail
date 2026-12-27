@@ -10,6 +10,8 @@ import {
   getOpenWorkoutSessions,
   getWorkoutHistory,
   getWriteReceipt,
+  normalizeEntry,
+  readStoredEntry,
   recordWorkoutEvent,
   reopenWorkoutSession,
   startWorkoutSession,
@@ -152,6 +154,79 @@ describe('训练事实：开始、多轮追加、逐组与有氧', () => {
     expect(workout.entries[2].entry.sets).toEqual(treadmill.sets)
     expect(workout.entries[2].entry.normalized_sets[0].distance_m).toBe(3000)
     expect(workout.entries[0].entry.normalization_version).toBe('1')
+  })
+
+  it('写入和读取历史记录时均保留辅助负重原文并排除负载负值', () => {
+    const entry = normalizeEntry({
+      ...pulldown,
+      sets: [{ load_original: { value: -15, unit: 'kg' }, reps: 8 }],
+    })
+    expect(entry.normalized_sets[0]?.load_kg).toBeNull()
+    const previous = JSON.stringify({
+      ...entry,
+      normalized_sets: [
+        { ...entry.normalized_sets[0], load_kg: -15, quality_flags: ['converted_from_original'] },
+      ],
+    })
+    expect(readStoredEntry(previous)).toEqual(entry)
+  })
+
+  it('直接填写的距离换算溢出时，历史补算和趋势都保留缺失状态', async () => {
+    const { ctx } = setup()
+    await record(ctx, {
+      raw_text: '完成跑步',
+      entries: [
+        {
+          ...treadmill,
+          sets: [{ distance_value: 1e308, distance_unit: 'km', speed_original: { value: 1, unit: 'm/s' } }],
+        },
+      ],
+    })
+    const [workout] = await history(ctx)
+    const set = workout.entries[0].entry.normalized_sets[0]
+    expect(set.distance_m).toBeNull()
+    expect(set.speed_mps).toBe(1)
+    expect(set.quality_flags).toContain('unit_conversion_out_of_range')
+    const trend = (await getTrainingTrend({ ...RANGE, interval: 'week' }, ctx)).data as Loose
+    expect(trend.points.filter((p: Loose) => p.metric === 'cardio_distance_m')).toContainEqual(
+      expect.objectContaining({ value: null, samples: 0, missing_count: 1 }),
+    )
+  })
+
+  it('辅助负重保留负号原文，空白、负值和换算溢出不作为有效测量', async () => {
+    const { ctx } = setup()
+    const sets = [
+      {
+        load_original: { value: -15, unit: 'kg' },
+        load_basis: 'assisted',
+        assistance_value: 15,
+        assistance_unit: 'kg',
+        reps: 8,
+      },
+      { load_original: { value: '  ', unit: 'kg' }, reps: 3 },
+      { load_original: { value: '-5', unit: 'kg' }, reps: 4 },
+      { load_original: { value: '0', unit: 'kg' }, reps: 2 },
+    ]
+    await record(ctx, {
+      raw_text: '完成辅助引体和跑步',
+      entries: [
+        { ...pulldown, sets },
+        { ...treadmill, sets: [{ distance_original: { value: '1e308', unit: 'km' } }] },
+      ],
+    })
+    const [workout] = await history(ctx)
+    const [strength, cardio] = workout.entries
+    expect(strength.entry.sets).toEqual(sets)
+    const normalized = strength.entry.normalized_sets
+    expect(normalized.map((s: Loose) => s.load_kg)).toEqual([null, null, null, 0])
+    expect(normalized[0].assistance_kg).toBe(15)
+    expect(normalized[0].quality_flags).toContain('invalid_original_value')
+    expect(cardio.entry.normalized_sets[0].quality_flags).toContain('invalid_original_value')
+    const trend = (await getTrainingTrend({ ...RANGE, interval: 'day' }, ctx)).data as Loose
+    const volume = trend.points.find(
+      (p: Loose) => p.group_key === 'all' && p.metric === 'volume_kg' && p.samples,
+    )
+    expect(volume).toMatchObject({ value: 0, samples: 1, missing_count: 2 })
   })
 
   it('未知单位与辅助负重保留原值，标准化值为 null 并带标记；lb 按 0.45359237 换算', async () => {
@@ -671,6 +746,46 @@ describe('训练事实：计划/否定不入库、状态机与纠错', () => {
 })
 
 describe('审查回归：训练历史分页与输入', () => {
+  it('未结束会话按字节分页，同一开始时间的会话逐次取回且不重复', async () => {
+    const { ctx } = setup()
+    const ids: string[] = []
+    for (let i = 0; i < 17; i++) {
+      const { session_id } = (await record(ctx, {})).data as Loose
+      ids.push(session_id)
+      await finalizeWorkoutSession(
+        {
+          idempotency_key: key(),
+          expected_revision: 1,
+          session_id,
+          ended_at: at('19:30'),
+          raw_text: '练完了',
+          notes: '𠀀'.repeat(4096),
+        },
+        ctx,
+      )
+    }
+    for (const session_id of ids) {
+      await reopenWorkoutSession(
+        { idempotency_key: key(), expected_revision: 2, session_id, raw_text: '继续练' },
+        ctx,
+      )
+    }
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const page = await getOpenWorkoutSessions({ cursor }, ctx)
+      expect(new TextEncoder().encode(JSON.stringify(page.data)).byteLength).toBeLessThanOrEqual(200 * 1024)
+      expect(page.summary).toContain('17')
+      for (const session of page.data as Loose[]) {
+        expect(session.selection_required).toBe(true)
+        seen.push(session.session_id)
+      }
+      expect(seen.length).toBeLessThanOrEqual(ids.length)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    expect(seen).toEqual(ids.sort())
+  })
+
   it('按动作筛选时，一页里全不匹配也返回下一页游标，后续页能取到匹配的会话', async () => {
     const { ctx } = setup()
     const a = (await record(ctx, { occurred_at: at('09:00'), raw_text: '做完坐姿划船', entries: [row] }))

@@ -161,14 +161,14 @@ amend 必须提供稳定 entry_id、session_id、expected_revision、修正原�
 
 结束总结的 duration_seconds、duration_source、overall_rpe、calories_kcal、notes 必须随事件提交并可由 get_workout_history 回读；未知为 null，重开不抹去旧版本。timestamps 仅用于明确起止的会话跨度，不能冒充有氧运动时长。`calories_kcal` 是手表给的整场消耗（kcal，(0, 20000]），由用户报告、模型随 finalize 提交；它是手表的估算值，不是实测，也不参与任何训练指标计算，只按自然日汇总显示。
 
-未知或特殊单位使用 load_original、distance_original、speed_original 的 {value,unit} 保存，不能塞入受限枚举。辅助负重以非负 assistance_value + assistance_unit 表示，原报告负号另存 load_original。服务端输出 StoredEntry.normalized_sets 与 sets 一一对应，保留 normalization_version；无法转换的标准值为 null 并附 quality_flags。客户端不能提供标准化计算值。
+未知或特殊单位使用 load_original、distance_original、speed_original 的 {value,unit} 保存，不能塞入受限枚举。辅助负重以非负 assistance_value + assistance_unit 表示，原报告负号另存 load_original。服务端输出 StoredEntry.normalized_sets 与 sets 一一对应，保留 normalization_version。已知单位的原值为空白、负数或换算后为非有限数时，标准值为 null，标记 invalid_original_value。历史查询与趋势计算遵循相同规则，原始记录保持不变。客户端不能提供标准化计算值。
 
 原值字段和标准化值并存，`normalization_version=1`。未知单位保留原值，不参与跨单位聚合。空值不当 0；负数负重在 assisted 场景须单独语义，不混入普通外加负荷。
 
 | 字段 | 原值与标准化 |
 | --- | --- |
 | load_value/load_unit | kg/lb；kg = lb × 0.45359237，最终展示才舍入 |
-| distance_value/distance_unit | m/km/mi；m = km ×1000 或 mi ×1609.344 |
+| distance_value/distance_unit | m/km/mi；m = km ×1000 或 mi ×1609.344，换算溢出时标准值为空并标记 unit_conversion_out_of_range |
 | duration_seconds | 非负整数；缺失不以“当前时间减开始时间”推断已运动 |
 | reps | 非负整数；0 可表示失败尝试，不计有效次数 |
 | set_type | warmup/working/drop/failure/other；未知留空，统计单列 |

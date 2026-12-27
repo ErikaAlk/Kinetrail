@@ -102,19 +102,22 @@ interface SessionRow {
   created_at: number
 }
 
-interface EntryVersionRow {
-  id: string
+interface HistoryEntryRow {
   entry_id: string
-  session_id: string
   version: number
   supersedes_version: number | null
   state: 'active' | 'retracted'
   sequence: number
   occurred_at: string
-  occurred_at_ms: number
-  local_date: string
   raw_text: string
   entry_json: string
+}
+
+interface EntryVersionRow extends HistoryEntryRow {
+  id: string
+  session_id: string
+  occurred_at_ms: number
+  local_date: string
   created_at: number
 }
 
@@ -195,9 +198,23 @@ function convertOriginal(
   if (!original) return { value: null, flag: null }
   const unit = [original.unit.trim().toLowerCase(), original.unit.trim()].find((u) => Object.hasOwn(table, u))
   const factor = unit === undefined ? undefined : table[unit]
-  const numeric = typeof original.value === 'number' ? original.value : Number(original.value)
-  if (factor === undefined || !Number.isFinite(numeric)) return { value: null, flag: 'unknown_original_unit' }
-  return { value: numeric * factor, flag: 'converted_from_original' }
+  if (factor === undefined) return { value: null, flag: 'unknown_original_unit' }
+  const numeric = typeof original.value === 'number' ? original.value : Number(original.value.trim() || NaN)
+  const value = numeric * factor
+  if (!Number.isFinite(value) || value < 0) return { value: null, flag: 'invalid_original_value' }
+  return { value, flag: 'converted_from_original' }
+}
+
+/** 原始记录不可改写。读取含原值的旧记录时，用相同规则重新计算派生字段。 */
+export function readStoredEntry(json: string): StoredEntry {
+  const entry = JSON.parse(json) as StoredEntry
+  if (
+    entry.normalization_version === WORKOUT_NORMALIZATION_VERSION &&
+    entry.sets.some((set) => set.load_original || set.speed_original || set.distance_original)
+  ) {
+    return normalizeEntry(entry)
+  }
+  return entry
 }
 
 export function normalizeEntry(entry: EntryInput): StoredEntry {
@@ -224,7 +241,12 @@ export function normalizeEntry(entry: EntryInput): StoredEntry {
       table: Record<string, number>,
       unknownFlag: string,
     ) => {
-      if (value !== undefined && unit !== undefined) return value * (table[unit] ?? Number.NaN)
+      if (value !== undefined && unit !== undefined) {
+        const converted = value * (table[unit] ?? Number.NaN)
+        if (Number.isFinite(converted) && converted >= 0) return converted
+        flags.add('unit_conversion_out_of_range')
+        return null
+      }
       const converted = convertOriginal(original, table)
       if (converted.flag) flags.add(converted.flag === 'unknown_original_unit' ? unknownFlag : converted.flag)
       return converted.value
@@ -459,11 +481,10 @@ function autoEligible(session: SessionRow, nowMs: number): boolean {
   )
 }
 
-async function openSessions(db: D1Database, ownerId: string): Promise<SessionRow[]> {
+/** 自动选择只需要区分零场、一场和多场。 */
+async function openCandidates(db: D1Database, ownerId: string): Promise<SessionRow[]> {
   const rows = await db
-    .prepare(
-      "SELECT * FROM workout_sessions WHERE owner_id = ? AND status = 'open' ORDER BY started_at_ms, id",
-    )
+    .prepare("SELECT * FROM workout_sessions WHERE owner_id = ? AND status = 'open' LIMIT 2")
     .bind(ownerId)
     .all<SessionRow>()
   return rows.results
@@ -573,7 +594,7 @@ export async function recordWorkoutEvent(args: RecordArgs, ctx: ToolContext): Pr
         session = await loadSession(db, ctx.ownerId, args.session_id)
         if (session.status !== 'open') throw new KtError('SESSION_FINALIZED')
       } else {
-        const opens = await openSessions(db, ctx.ownerId)
+        const opens = await openCandidates(db, ctx.ownerId)
         if (opens.length > 1) throw new KtError('SESSION_AMBIGUOUS')
         if (opens.length === 1) {
           const only = opens[0] as SessionRow
@@ -635,7 +656,7 @@ export async function recordWorkoutEvent(args: RecordArgs, ctx: ToolContext): Pr
         }`,
         explainConflict: async () => {
           if (session) return conflictFor(db, ctx.ownerId, sessionId, currentRevision, 'open')
-          const now = await openSessions(db, ctx.ownerId)
+          const now = await openCandidates(db, ctx.ownerId)
           if (now.length === 1)
             return new KtError('REVISION_CONFLICT', { currentRevision: (now[0] as SessionRow).revision })
           return new KtError(now.length > 1 ? 'SESSION_AMBIGUOUS' : 'STORAGE_FAILED', {
@@ -1046,17 +1067,29 @@ export async function getOpenWorkoutSessions(
         ctx.deps.now(),
       )
     : null
-  const all = await openSessions(ctx.env.DB, ctx.ownerId)
   const now = ctx.deps.now()
-  const [afterStart, afterId] = state ? [Number(state.key[0]), String(state.key[1])] : [-1, '']
-  const remaining = all.filter(
-    (s) => s.started_at_ms > afterStart || (s.started_at_ms === afterStart && s.id > afterId),
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT s.*, (SELECT COUNT(*) FROM workout_sessions WHERE owner_id = ?1 AND status = 'open') AS total
+     FROM workout_sessions s WHERE s.owner_id = ?1 AND s.status = 'open'
+     ${state ? 'AND (s.started_at_ms, s.id) > (?3, ?4)' : ''}
+     ORDER BY s.started_at_ms, s.id LIMIT ?2`,
   )
-  const page = remaining.slice(0, limit)
-  const data = page.map((s) => toSession(s, all.length > 1 || !autoEligible(s, now)))
-  const last = page.at(-1)
+    .bind(ctx.ownerId, limit + 1, ...(state ? [Number(state.key[0]), String(state.key[1])] : []))
+    .all<SessionRow & { total: number }>()
+  const total = results[0]?.total ?? 0
+  const data = []
+  let bytes = 2
+  for (const row of results) {
+    if (data.length === limit) break
+    const view = toSession(row, total > 1 || !autoEligible(row, now))
+    const size = byteLength(JSON.stringify(view)) + (data.length ? 1 : 0)
+    if (data.length && bytes + size > PAGE_BYTE_BUDGET) break
+    data.push(view)
+    bytes += size
+  }
+  const last = results[data.length - 1]
   const nextCursor =
-    remaining.length > limit && last
+    results.length > data.length && last
       ? await encodeCursor(
           ctx.env,
           ctx.ownerId,
@@ -1069,7 +1102,7 @@ export async function getOpenWorkoutSessions(
   return {
     data,
     nextCursor,
-    summary: data.length === 0 ? '没有未结束的训练会话。' : `有 ${all.length} 个未结束的训练会话。`,
+    summary: data.length === 0 ? '没有未结束的训练会话。' : `有 ${total} 个未结束的训练会话。`,
   }
 }
 
@@ -1142,7 +1175,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     )
     .all<SessionRow>()
 
-  const open = await openSessions(db, ctx.ownerId)
+  const open = await openCandidates(db, ctx.ownerId)
   const workouts = []
   let entryBudget = HISTORY_MAX_ENTRIES
   let bytesUsed = 0
@@ -1157,26 +1190,33 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
     const [afterSeq, afterVersion] = entryState
       ? [Number(entryState.key[1]), Number(entryState.key[2])]
       : [-1, -1]
-    const rows = await db
+    const { results: matching } = await db
       .prepare(
-        `SELECT ev.* FROM workout_entry_versions ev WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND ev.created_at <= ?3
+        `SELECT ev.entry_id, ev.version, ev.supersedes_version, ev.state, ev.sequence, ev.occurred_at,
+                ev.raw_text, ev.entry_json
+         FROM workout_entry_versions ev WHERE ev.session_id = ?1 AND ev.owner_id = ?2 AND ev.created_at <= ?3
          ${
            args.include_superseded
              ? ''
              : `AND ev.state = 'active' AND ev.version = (SELECT MAX(x.version) FROM workout_entry_versions x
                 WHERE x.entry_id = ev.entry_id AND x.created_at <= ?3)`
 }
-         AND (ev.sequence, ev.version) > (?4, ?5) ORDER BY ev.sequence, ev.version`,
+         AND (ev.sequence, ev.version) > (?4, ?5)
+         AND (?6 IS NULL OR json_extract(ev.entry_json, '$.exercise_id') = ?6)
+         AND (?7 IS NULL OR json_extract(ev.entry_json, '$.equipment_ref') = ?7)
+         ORDER BY ev.sequence, ev.version LIMIT ?8`,
       )
-      .bind(session.id, ctx.ownerId, asOf, afterSeq, afterVersion)
-      .all<EntryVersionRow>()
-    const matching = rows.results.filter((row) => {
-      const entry = JSON.parse(row.entry_json) as StoredEntry
-      return (
-        (!args.exercise_id || entry.exercise_id === args.exercise_id) &&
-        (!args.equipment_ref || entry.equipment_ref === args.equipment_ref)
+      .bind(
+        session.id,
+        ctx.ownerId,
+        asOf,
+        afterSeq,
+        afterVersion,
+        args.exercise_id ?? null,
+        args.equipment_ref ?? null,
+        entryBudget + 1,
       )
-    })
+      .all<HistoryEntryRow>()
     if ((args.exercise_id || args.equipment_ref) && matching.length === 0) {
       // 被筛掉的会话也要推进游标，否则一页里全不匹配时会返回空列表且没有下一页。
       lastSession = session
@@ -1193,7 +1233,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
       break
     }
     bytesUsed += sessionSize
-    const page: EntryVersionRow[] = []
+    const page: HistoryEntryRow[] = []
     const items = []
     for (const row of matching) {
       if (page.length >= entryBudget) break
@@ -1204,7 +1244,7 @@ export async function getWorkoutHistory(args: HistoryArgs, ctx: ToolContext): Pr
         state: row.state,
         occurred_at: row.occurred_at,
         raw_text: row.raw_text,
-        entry: JSON.parse(row.entry_json) as StoredEntry,
+        entry: readStoredEntry(row.entry_json),
       }
       const size = byteLength(JSON.stringify(item))
       if (bytesUsed + size > PAGE_BYTE_BUDGET && (page.length > 0 || workouts.length > 0)) break
