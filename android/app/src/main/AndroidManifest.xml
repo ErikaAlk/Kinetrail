@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
 
     <application
+        android:name=".KinetrailApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="身迹"

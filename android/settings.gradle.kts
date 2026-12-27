@@ -15,6 +15,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "KinetrailHc"
+includeBuild(generateSequence(rootDir) { it.parentFile }.map { it.resolve("app-cloud-backup/android") }.first { it.isDirectory }) { name = "app-cloud-backup" }
 
 include(":app")
 

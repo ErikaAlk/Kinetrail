@@ -27,13 +27,13 @@ object TokenStore {
         }.generateKey()
     }
 
-    fun save(prefs: SharedPreferences, token: String) {
+    fun save(prefs: SharedPreferences, token: String, synchronous: Boolean = false) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val sealed = cipher.doFinal(token.toByteArray())
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("token_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString("token_ct", Base64.encodeToString(sealed, Base64.NO_WRAP))
-            .apply()
+        if (synchronous) check(editor.commit()) { "恢复推送令牌失败" } else editor.apply()
     }
 
     fun load(prefs: SharedPreferences): String? {

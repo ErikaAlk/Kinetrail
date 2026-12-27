@@ -1,8 +1,12 @@
 # 身迹（Kinetrail Health Connect 客户端）
 
+在设置的「云端备份」中填写 HTTPS 地址与恢复密钥，可以手动备份、开启每日自动备份或恢复历史版本。自动备份由 WorkManager 调度。请在手机以外保存恢复密钥。构建需要与 Kinetrail 并排放置的 `app-cloud-backup` 项目。
+
+备份包含默认首页、报告版式和加密的推送令牌，排除调试识图原文、日历缓存和 Health Connect 同步进度。恢复时会清理本机日历缓存，重新读取本机健康记录。请单独确认 Health Connect 的数据和授权。服务地址变化或备份缺少来源地址时，需要重新填写推送令牌。
+
 读取手机上 FitDays+ 写入 Health Connect 的体测，推送到 Kinetrail 的 `POST /ingest/health-connect`；也能识别 FitDays+ 的人体成分分析报告图片，把 HC 里没有的读数挂到同一次称重上；还有一个从服务端读数据的训练日历。设计、实测与服务端规则见 [`research/HEALTHCONNECT.md`](../research/HEALTHCONNECT.md)（报告见第 6 节），日历的服务端规则见 [`DATA_CONTRACT.md`](../DATA_CONTRACT.md) 第 9 节，令牌与运维见 [`docs/operations.md`](../docs/operations.md) 第 9、10 节。
 
-当前版本 0.9.0：界面按全局 DESIGN.md 用 ColorOS 17 设计库重做；底栏三个一级页面（记录 / 同步 / 设置）；打开 App 时自动同步一次（需已保存令牌且 7 项读取权限齐全），另有“立即同步”；识图报告；训练日历（每次切到记录页、在记录页回到前台都静默重读当月）；记录页点开称重卡片可以永久删除这次称重（Health Connect 与体脂秤网关来的，旧 FitDays 记录不能删；规则见 `DATA_CONTRACT.md` 第 11 节）；设置里可选默认首页和体测报告版式。没有后台任务。
+当前版本 0.9.0：界面按全局 DESIGN.md 用 ColorOS 17 设计库重做；底栏三个一级页面（记录 / 同步 / 设置）；打开 App 时自动同步一次（需已保存令牌且 7 项读取权限齐全），另有“立即同步”；识图报告；训练日历（每次切到记录页、在记录页回到前台都静默重读当月）；记录页点开称重卡片可以永久删除这次称重（Health Connect 与体脂秤网关来的，旧 FitDays 记录不能删；规则见 `DATA_CONTRACT.md` 第 11 节）；设置里可选默认首页和体测报告版式。可选每日后台云端备份。
 
 ## 同步
 

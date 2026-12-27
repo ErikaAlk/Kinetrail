@@ -46,6 +46,7 @@ android {
 }
 
 dependencies {
+    implementation("click.erikaalk.backup:sdk:0.1.0")
     // 界面只用设计库的组件和 token（全局 DESIGN.md 第 2 章），includeBuild 替换成本地模块
     implementation("click.erikaalk.coloroskit:kit")
     implementation("androidx.health.connect:connect-client:1.1.0")
