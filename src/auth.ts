@@ -396,7 +396,7 @@ async function callback(
   const scopes = payload.scopes
     .map((s) => `<li><code>${escapeHtml(s)}</code>：${escapeHtml(SCOPE_LABELS[s] ?? s)}</li>`)
     .join('')
-  // 客户端名称由客户端自己声明（CIMD 下任何人都能填），只作参考；真正需要核对的是回调地址。
+  // 客户端名称由客户端自己声明（静态记录或动态注册都能随便填），只作参考；真正需要核对的是回调地址。
   const body = `<p>有客户端请求连接你的 Kinetrail（身迹）数据。</p>
 <p>授权后将跳转到：<strong><code>${escapeHtml(redirect.origin)}</code></strong>（请确认这是 ChatGPT 或你信任的地址）</p>
 <p>客户端自报名称：${escapeHtml(clientName)}</p>

@@ -83,14 +83,15 @@ Miniflare 4.20260730.0 曾被审计检出 sharp/undici 高危项，改用当前�
 | `/authorize` | handler 验证 client/redirect/resource/PKCE；上游本人登录后展示明确 consent |
 | `/callback` | Access OIDC 回调；校验 state/nonce、签名、iss/aud/exp 与本人 sub；上游 token 不进入 MCP |
 | `/oauth/token` | Provider 授权码交换、刷新；验证资源绑定；撤销按其实际 metadata 指定 endpoint |
+| `/oauth/register` | Provider 提供 RFC 7591 动态注册；`registrationPolicy` 只接受 `https://*.chatgpt.com` 回调，注册客户端不自动过期 |
 | `/mcp` | Provider 先验 token，然后每工具检查当前 token.scope 与 owner；不是 grant.props 中旧 scopes |
 | `/healthz` | 自有探活，只返回存活状态，不调用 FitDays，不暴露身份/数据；不是 OpenAI 强制标准路径 |
 
 Access 的 OIDC authorization/token/JWKS 路径从实际控制台复制，当前形式为团队域名下 `/cdn-cgi/access/sso/oidc/<CLIENT_ID>/{authorization,token,jwks}`。部署时先走本人身份绑定，不能用模型提供的 email 或 `_meta.openai/subject` 作为授权证据。[Cloudflare MCP 身份方案](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/secure-mcp-servers/)
 
-优先 CIMD；`clientIdMetadataDocumentEnabled:true` + `global_fetch_strictly_public`，保留静态预注册回退；不默认开 DCR。MCP 2026-07-28 已把 DCR 留作向后兼容。公开发现、resource 参数、每请求 bearer 和 audience 校验是协议义务。[MCP 2026 授权](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+客户端身份用静态预注册加受限动态注册，**不启用 CIMD**（`clientIdMetadataDocumentEnabled:false`）。原因：CIMD 要求 Worker 抓取 `https://chatgpt.com/oauth/client.json`，而 Cloudflare 运行时会强制给子请求加 `Cf-Worker` 头（代码无法覆盖，2026-10-25 实测 `Headers.delete`/空值都不生效），chatgpt.com 对该头返回 403，同一出口 IP 用 curl 与 Node 请求同一 URL 都是 200。CIMD 解析失败会让 `/authorize` 只回「客户端或回调地址无效」（生产 `/oauth/token` 对该 client_id 返回 `invalid_client`），重新授权必然失败。现在 ChatGPT 的客户端在 `src/clients.ts` 里按 Provider 的 KV 形状静态登记，由 Worker 在 `/authorize`、`/oauth/token` 前写入，其余客户端走 `/oauth/register`。公开发现、resource 参数、每请求 bearer 和 audience 校验仍是协议义务。[MCP 2026 授权](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 
-OpenAI 当前文档支持 CIMD 的 `none`/`private_key_jwt`。Provider 0.10.3 的 CIMD 路径采用 `none`，不得宣称支持未测方法。ChatGPT 回调必须复制连接界面实际值；稳定回调 `https://chatgpt.com/connector_platform_oauth_redirect` 与 `https://chatgpt.com/oauth/client.json` 的适用前提包含正确 RFC 9207 issuer 响应。真实连接、错误回调、CIMD 抓取均未验证。[OpenAI Authentication](https://developers.openai.com/plugins/build/auth)
+OpenAI 当前文档支持 CIMD 的 `none`/`private_key_jwt`；Provider 0.10.3 的 CIMD 路径采用 `none`，本实现不使用该方法。ChatGPT 回调必须复制连接界面实际值；静态登记的回调是 `https://chatgpt.com/connector_platform_oauth_redirect`，OpenAI 改地址时必须同步改 `src/clients.ts`。[OpenAI Authentication](https://developers.openai.com/plugins/build/auth)
 
 注意版本差异：GitHub main 已出现 `validateToken()`，安装的 0.10.3 暴露的是 `env.OAUTH_PROVIDER.unwrapToken()`；用其 `scope` 建权限上下文，**不能用 `grant.scope` / `grant.props.scopes`**。本地 downscope 测试已验证。Provider 的 opaque token 不按 JWT 解码；由固定 issuer 的 Provider 校验存在性/有效期和 audience。OIDC JWT 才做签名/iss/aud/exp 验证。[Provider 项目](https://github.com/cloudflare/workers-oauth-provider)
 
@@ -121,12 +122,13 @@ CSV 降级是新增 `source=manual_fitdays_csv` 导入适配器，经过相同�
 | SDK raw/parsed、未知字段、null/missing/[]、错误 JSON | 已验证，合成 | `research/spike/fitdays-check.mjs` |
 | 数值 lexeme、MD5/UUID/fetch | 已验证，Node 22 + workerd | `research/spike-results.json` |
 | Inspector tools/list + read | 已验证，Node HTTP + Worker | `research/node-results.json`；Worker 使用回环代理内存注入合成 token |
-| OAuth 发现、S256、code replay、invalid bearer、错误 audience、降权 | 已验证，本地静态 client/合成身份 | `research/spike/check.mjs`；不是 Access/CIMD/ChatGPT 验收 |
+| OAuth 发现、S256、code replay、invalid bearer、错误 audience、降权 | 已验证，本地静态 client/合成身份 | `research/spike/check.mjs`；不是 Access/ChatGPT 验收 |
+| 客户端身份登记（静态记录 + 动态注册准入） | 已验证，workerd | `tests/oauth-client.test.ts`；抓取 chatgpt.com 被 Cf-Worker 拦的结论来自生产 `/oauth/token` 的 `invalid_client` 与本机 workerd 复现 |
 | 训练 record→append→amend→finalize→read/reopen | 已验证，SQLite fixture；实现后 workerd D1 全链 | `research/spike/core-check.py`；`tests/workouts.test.ts`（含 guard CAS 抢先提交、并发创建、提交后断流、状态未知） |
 | D1 raw 往返、batch 失败回滚 | 已验证，workerd 模拟 D1 | 实现后的发布原子性/fencing 见 `tests/measurements.test.ts`；**云端 D1** 事务仍未验证 |
 | G1 真实 CN | **未验证/阻断** | 用户未配置 Secrets；列表字段/数据量/join/分页/边界/token/增量/全量/账号条款 |
 | G2 生产资源与恢复 | **未验证/阻断** | 云端峰值 CPU/内存、大小、D1事务、加密备份恢复、日志泄漏扫描 |
-| G3 真实 OAuth | **未验证/阻断** | Access 本人、CIMD、精确回调、刷新降权、撤销、过期与错误 issuer、外部限流 |
+| G3 真实 OAuth | **未验证/阻断** | Access 本人、ChatGPT 重新连接、精确回调、刷新降权、撤销、过期与错误 issuer、外部限流 |
 | G4 “减肥计划”双聊天 | **未验证/阻断** | 项目链接待提供；工具可见性、选择来源、同意、训练写入及新聊天查询 |
 | G5 事实选择与重试 | **未验证/阻断** | ChatGPT 对完成/计划/引用/否定的实际选择，超时丢收据和同键重放 |
 
@@ -146,7 +148,7 @@ OpenAI 当前入口为 Settings → Security and login → Developer mode，再�
 2. **授权页绑定模式。** `OWNER_OIDC_SUB` 为空时，Access 登录后只向登录者显示其自己的 `sub`，不创建 consent、不签发，用于首次部署取得本人 `(issuer, sub)`。
 3. **每次同步尝试使用独立 batch_id。** cron 回收被截断的尝试时新建 batch 重试；只有仍持有 lease 的尝试能发布或写入错误状态。起因是独立审查发现同 batch_id 重排时旧尝试晚到的失败处理会把已发布批次标成失败。
 4. **首次全量冷却 10 分钟。** 没有检查点时（首批失败或 partial）incremental 请求实际执行全量，冷却按实际模式计算。
-5. **身份白名单之外的补充**：consent 页以回调 origin 为主要核对信息，客户端自报名称只作参考（CIMD 下名称可被任意填写）。
+5. **身份白名单之外的补充**：consent 页以回调 origin 为主要核对信息，客户端自报名称只作参考（静态记录与动态注册的名称都能被任意填写）。
 
 独立审查：Claude 子代理（模型 Opus；GPT-5.6 Sol 所需的 codex 连接当次不可用）对提交 6840429 做只读审查，报告 2 HIGH / 4 MEDIUM / 6 LOW 与 3 处偏弱测试，全部修复并补回归测试（每条确认撤掉修复会失败）。第二轮对 50a2dd9 复核：确认前轮修复有效，另报无法解析字符串中的不透明值未 fail-closed、JSON-RPC 批量放大、历史页未计会话对象字节、备份未签名、中断后明文残留，均已修复（批量限 4 条且合计响应受限、HTTP 层限流、备份 Ed25519 签名、启动清扫临时目录）。第三、四轮只复核前一轮修复：把“无法解析的 JSON 样字符串”判断改为线性、容忍截断、区分对象/数组并解码转义的词法分析；批量里禁止写工具、超限结果逐项替换；备份清扫不跟随符号链接、只处理本用户的陈旧目录。第四轮的问题修复后未再送审，该词法判断仍是兜底规则而不是通用秘密识别器，真实 CN 字段目录（G1）核实后应收紧已知字段表。剩余推测项：被接管的旧尝试若先插入同一条新 raw_records 身份行，重试会因唯一约束失败并在下一次 cron 重排，只造成延迟。这不是 Astra 复核，也不替代 G1–G5。
 

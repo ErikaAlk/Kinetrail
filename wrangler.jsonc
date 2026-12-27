@@ -5,7 +5,7 @@
   "name": "kinetrail",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-14",
-  // nodejs_compat：fitdays-api 需要 node:crypto；global_fetch_strictly_public：CIMD 抓取不得访问内网。
+  // nodejs_compat：fitdays-api 需要 node:crypto；global_fetch_strictly_public：出站抓取不得访问内网地址。
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // 只走自定义域名；不开 workers.dev 与预览 URL，避免出现第二个对外源。
   "workers_dev": false,

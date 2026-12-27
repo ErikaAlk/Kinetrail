@@ -29,6 +29,7 @@
 ## 环境坑
 
 - ChatGPT 不会自动拉新的 MCP 工具列表，而且用户在 Business 工作区：工具定义在连接时冻结，插件设置里点 Refresh、开新对话都不生效，模型仍按旧定义调用（不报错，只是不传新字段）。改了工具参数或说明并部署后，要在 ChatGPT 里删除 Kinetrail 再重新添加、授权，然后开新对话（`docs/operations.md` 发布步骤）。判断有没有生效只能看结果：线上 `tools/list` 本身没问题，查 D1 里新字段是否写进去。
+- Worker 访问 chatgpt.com 一定被拦：运行时会强制给子请求加 `Cf-Worker` 头，`Headers.delete` 和空值都改不掉，chatgpt.com 返回 403（Unable to load site），同一出口 IP 用 curl 或 Node 请求同一个 URL 是 200。所以不能用 CIMD 让 Worker 去抓 `chatgpt.com/oauth/client.json`；ChatGPT 的客户端在 `src/clients.ts` 里静态登记（Worker 在 `/authorize`、`/oauth/token` 前写进 KV），其余客户端走 `/oauth/register`。授权失败时页面只给「客户端或回调地址无效」，`/authorize` 的 400 只能靠这个区别排查。
 - vitest 用 `@cloudflare/vitest-plugin`（`@cloudflare/vitest-pool-workers` 已改名）；每个测试文件独立存储，同文件内共享 D1，测试用随机 owner 隔离。
 - 不要把 MCP SDK 的 Server 引回来：它静态引入 Ajv（`new Function`），会让生产 bundle 违反“无 eval 依赖”。协议层在 `src/mcp.ts` 自己实现并由 Inspector 互通检查覆盖。
 - D1 限制 compound SELECT 项数，`UNION ALL` 多了会报 “too many terms”，用标量子查询。
