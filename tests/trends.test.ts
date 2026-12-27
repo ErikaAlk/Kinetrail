@@ -180,6 +180,21 @@ describe('训练趋势口径 training_v1（固定数字）', () => {
   const range = parseRange({ start: '2026-09-14T00:00:00+08:00', end: '2026-09-21T00:00:00+08:00' })
   const points = computeTrainingTrend(items, range, 'week', true)
 
+  it('四个自然周可容纳 243 条力量序列，新增一条就超过千点上限', () => {
+    const weeks = parseRange({ start: '2026-09-14T00:00:00+08:00', end: '2026-10-12T00:00:00+08:00' })
+    const records = Array.from({ length: 244 }, (_, n) =>
+      entry('s1', '2026-09-14T10:00:00Z', {
+        exercise_name_raw: '卧推',
+        equipment_ref: `machine-${n}`,
+        category: 'strength',
+        sets: [{ load_value: 45, load_unit: 'kg', reps: 8 }],
+      }),
+    )
+    expect(computeTrainingTrend(records.slice(1), weeks, 'week', true)).toHaveLength(1000)
+    expect(() => computeTrainingTrend(records, weeks, 'week', true)).toThrow('INVALID_RANGE')
+    expect(computeTrainingTrend(records, weeks, 'week', false)).toHaveLength(28)
+  })
+
   it('频率、有效训练日、组数、外部负重训练量', () => {
     expect(computeTrainingTrend(items, range, 'week', false)).toEqual(
       points.filter((p) => p.group_key === 'all'),
