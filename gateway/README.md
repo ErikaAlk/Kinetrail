@@ -6,7 +6,7 @@
 - 时间用网关收到 A7 的时刻。秤的时钟不可信（实测差 15 小时），平时由 FitDays+ 校时。
 - 网关分不出上秤的是谁。服务端把与本人近 14 天体重中位数相差超过 `SCALE_WEIGHT_WINDOW_KG`（默认 4 kg）的称重整条丢掉；体重接近的室友会被当成本人记进去，在手机「记录」页那次称重的卡片底部删掉（物理删除）。
 - 推不出去的称重存在队列文件里（systemd 部署是 `/var/lib/kinetrail-gateway/queue.json`，HA 里是 `/config/kinetrail_gateway/queue.json`），服务端给出结果（写入、未变或拒绝）才删；断网、服务端 5xx、令牌错误都会留着下次重推。这份文件里可能有室友的体重，目录只给服务用户读。
-- 同目录的 `seen.json` 记最近 500 帧 A7 的哈希（不含读数）。秤可能在下次连接时重发旧结果，网关跳过见过的帧、接着等新的；服务端也按帧内容去重。
+- 同目录的 `seen.json` 记最近 500 帧 A7 的哈希（不含读数）。网关先保存待发记录，再写入哈希。若两次写入之间中断，重启后会在推送前从队列补齐哈希。秤可能在下次连接时重发旧结果，网关跳过见过的帧、接着等新的，服务端也按帧内容去重。
 - 日志只有计数和状态码，不写体重和阻抗：systemd 部署看 `journalctl -u kinetrail-gateway -f`，HA 里看日志器 `gateway`（`ha core logs | grep gateway`）。
 
 两种部署方式，程序是同一个 `gateway.py`：蓝牙适配器在普通 Linux 主机上就用 systemd 服务；适配器归 Home Assistant 管（比如直通给了 HAOS 虚拟机）就用 HA 集成。**本人实例 2026-09-24 起跑在 HAOS 里**（NanoPC-T6 上的虚拟机，适配器直通进去和光闹钟共用），之前是 T6 宿主上的 systemd 服务。
@@ -95,5 +95,7 @@ HA 的包装类有两点和原生 bleak 不同：`find_device_by_address` 只查
 | `rejected=['SCALE_WEIGHT_OUT_OF_WINDOW']` | 不是本人（或本人体重变化超出窗口）。本人确实变了很多时，临时调大 `SCALE_WEIGHT_WINDOW_KG` |
 | `rejected=['SCALE_NO_REFERENCE']` | 库里还没有本人的任何称重，窗口没有参考，网关的称重全部不收。新部署要先在 `SCALE_ACCEPT_AFTER` 之前经 Health Connect 推一次本人的称重 |
 | `push failed: HTTP 401` | 令牌不对；改好配置后重启网关（`systemctl restart kinetrail-gateway`，或重启 HA），队列里的会重推 |
+| `incomplete push receipt` | 回执字段不完整、总数不符或拒绝时间与请求不匹配。网关保留整批记录并重试，服务端按帧去重。 |
+| `single measurement deferred` | 服务端明确报告格式错误或请求过大时，网关把批次分半重试。单条仍失败时移到队尾，下轮重试，其他记录继续推送。持续出现时核对网关与服务端的请求格式。 |
 | `push failed: HTTP 404` | 服务端没设 `SCALE_INGEST_TOKEN_SHA256`，或还没部署网关入口 |
 | `push failed: HTTP 503 not_configured` | `SCALE_ACCEPT_AFTER` 没设或格式不对 |

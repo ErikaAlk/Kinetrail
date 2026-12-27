@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter, deque
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -47,6 +48,11 @@ RESULT_TIMEOUT_S = 60      # 连上之后等 A7 的时长：站稳、测阻抗�
 # 按时间淘汰的话，秤每次连接都重发的旧帧过期后会被当成新的，网关拿着它断开、漏掉真正的新结果。
 SEEN_LIMIT = 500
 MAX_PER_REQUEST = 50
+REJECTION_CODES = frozenset({
+    "SCALE_FRAME_INVALID", "SCALE_VALUE_OUT_OF_RANGE", "SCALE_BEFORE_CUTOVER",
+    "SCALE_FUTURE_TIME", "SCALE_METRICS_INCONSISTENT", "SCALE_DUPLICATE",
+    "SCALE_NO_REFERENCE", "SCALE_WEIGHT_OUT_OF_WINDOW", "MEASUREMENT_DELETED",
+})
 # 按北京时间算称重当天的整岁（中国不用夏令时，固定 +8 就够，不依赖系统时区和 tzdata）
 LOCAL_TZ = dt.timezone(dt.timedelta(hours=8))
 
@@ -120,30 +126,66 @@ def remember(seen: list[str], digest: str) -> list[str]:
 
 
 class Queue:
-    """待发项存一个 JSON 文件。推送在线程里跑，和主循环的 add 用同一把锁，不会同时写文件。"""
+    """推送线程与采集线程共用一把锁，串行更新待发文件。"""
 
     def __init__(self, path: Path):
         self.path = path
         self.items: list[dict] = load_json(path, [])
         self.lock = threading.Lock()
+        self.closed = False
 
-    def save(self) -> None:
-        save_json(self.path, self.items)
+    def recover_seen(self) -> list[str]:
+        """启动推送前补齐上次入队后未能持久化的帧哈希。"""
+        path = self.path.with_name("seen.json")
+        seen = load_json(path, [])
+        updated = seen
+        for item in self.items[-SEEN_LIMIT:]:
+            updated = remember(updated, fingerprint(bytes.fromhex(item["a7_hex"])))
+        if updated != seen:
+            save_json(path, updated)
+        return updated
 
-    def add(self, item: dict) -> None:
+    def enqueue(self, item: dict, seen: list[str]) -> list[str]:
+        updated = remember(seen, fingerprint(bytes.fromhex(item["a7_hex"])))
         with self.lock:
-            self.items.append(item)
-            self.save()
+            if self.closed:
+                raise RuntimeError("queue closed")
+            # 待发项写入后才能记为已见，两次写入间不允许推送线程移除新记录。
+            # 写入中断时保持关闭，旧请求的回执不能再修改磁盘，重启后由 recover_seen 接管。
+            self.closed = True
+            pending = [*self.items, item]
+            save_json(self.path, pending)
+            self.items = pending
+            save_json(self.path.with_name("seen.json"), updated)
+            self.closed = False
+        return updated
 
     def head(self, count: int) -> list[dict]:
         with self.lock:
-            return self.items[:count]
+            return [] if self.closed else self.items[:count]
 
-    def drop_first(self, count: int) -> None:
+    def close(self) -> None:
+        """等当前文件写入完成，再禁止旧实例处理迟到的网络回执。"""
+        with self.lock:
+            self.closed = True
+
+    def defer_first(self) -> None:
+        with self.lock:
+            if self.closed or len(self.items) <= 1:
+                return
+            pending = self.items[1:] + self.items[:1]
+            save_json(self.path, pending)
+            self.items = pending
+
+    def drop_first(self, count: int) -> bool:
         # 按位置删刚发出去的那一批：不同称重可能同一毫秒（时钟回拨），按时间删会连没发的一起删掉
         with self.lock:
-            self.items = self.items[count:]
-            self.save()
+            if self.closed:
+                return False
+            pending = self.items[count:]
+            save_json(self.path, pending)
+            self.items = pending
+            return True
 
 
 def ipv4_first(infos: list) -> list:
@@ -201,25 +243,77 @@ def post(origin: str, token: str, items: list[dict]) -> tuple[int, dict]:
             return e.code, {}
 
 
+def complete_receipt(batch: list[dict], result: object) -> bool:
+    if not isinstance(result, dict):
+        return False
+    accepted, unchanged, rejected = (result.get(k) for k in ("accepted", "unchanged", "rejected"))
+    if any(type(n) is not int or n < 0 for n in (accepted, unchanged)):
+        return False
+    if not isinstance(rejected, list) or accepted + unchanged + len(rejected) != len(batch):
+        return False
+    remaining = Counter(item["time_ms"] for item in batch)
+    for row in rejected:
+        if not isinstance(row, dict) or type(row.get("time_ms")) is not int:
+            return False
+        code = row.get("code")
+        if not isinstance(code, str) or code not in REJECTION_CODES:
+            return False
+        stamp = row["time_ms"]
+        if remaining[stamp] == 0:
+            return False
+        remaining[stamp] -= 1
+    return True
+
+
+def acknowledge(queue: Queue, batch: list[dict], result: dict) -> bool:
+    if not complete_receipt(batch, result):
+        log.warning("incomplete push receipt, %d pending", len(queue.items))
+        return False
+    codes = sorted({r["code"] for r in result["rejected"]})
+    log.info("pushed %d: accepted=%s unchanged=%s rejected=%s",
+             len(batch), result["accepted"], result["unchanged"], codes or "none")
+    return queue.drop_first(len(batch))
+
+
+def handle_failure(queue: Queue, batch: list[dict], status: int, result: object) -> list[int] | None:
+    error = result.get("error") if isinstance(result, dict) else None
+    if (status, error) not in ((400, "invalid_payload"), (413, "payload_too_large")):
+        reason = f" {error}" if status == 503 and error in ("not_configured", "busy") else ""
+        log.warning("push failed: HTTP %d%s, %d pending", status, reason, len(queue.items))
+        return None
+    if len(batch) > 1:
+        middle = len(batch) // 2
+        return [middle, len(batch) - middle]
+    queue.defer_first()
+    log.warning("single measurement deferred: HTTP %d, %d pending", status, len(queue.items))
+    return []
+
+
 def flush(queue: Queue, origin: str, token: str) -> None:
-    """推送队列。200 时每一项都有了结果（写入、未变或拒绝），全部移出；
-    400 是请求本身不对，重试也不会好，丢掉这批并记一行；其余（网络、401、429、5xx）留着下次再推。"""
-    while batch := queue.head(MAX_PER_REQUEST):
+    """只处理本轮开始时的记录。异常单项移至队尾，下一轮再试。"""
+    remaining = len(queue.items)
+    sizes = deque()
+    while remaining:
+        size = sizes.popleft() if sizes else min(remaining, MAX_PER_REQUEST)
+        batch = queue.head(size)
+        if not batch:
+            return
         try:
             status, result = post(origin, token, batch)
         except (urllib.error.URLError, OSError, ValueError) as e:
             log.warning("push failed: %s, %d pending", type(e).__name__, len(queue.items))
             return
         if status == 200:
-            codes = sorted({r.get("code", "?") for r in result.get("rejected", [])})
-            log.info("pushed %d: accepted=%s unchanged=%s rejected=%s",
-                     len(batch), result.get("accepted"), result.get("unchanged"), codes or "none")
-        elif status == 400:
-            log.error("server rejected the request format (%s), dropping %d", result.get("error"), len(batch))
+            if not acknowledge(queue, batch, result):
+                return
         else:
-            log.warning("push failed: HTTP %d %s, %d pending", status, result.get("error", ""), len(queue.items))
-            return
-        queue.drop_first(len(batch))
+            split = handle_failure(queue, batch, status, result)
+            if split is None:
+                return
+            if split:
+                sizes.extendleft(reversed(split))
+                continue
+        remaining -= len(batch)
 
 
 async def read_result(device, known: set[str]) -> bytes | None:
@@ -283,8 +377,7 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
     birth = dt.date.fromisoformat(env["KT_BIRTH_DATE"])
     sex = int(env["KT_SEX"])
     queue = await asyncio.to_thread(Queue, Path(env.get("KT_QUEUE", "/var/lib/kinetrail-gateway/queue.json")))
-    seen_path = queue.path.with_name("seen.json")
-    seen: list[str] = await asyncio.to_thread(load_json, seen_path, [])
+    seen = await asyncio.to_thread(queue.recover_seen)
     log.info("started, %d pending", len(queue.items))
     wake = asyncio.Event()
     push_task = asyncio.create_task(pusher(queue, origin, token, wake))
@@ -308,19 +401,20 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
                 log.info("connected but no result frame")
                 continue
             now = time.time()
-            seen = remember(seen, fingerprint(payload))
-            await asyncio.to_thread(save_json, seen_path, seen)
             item = measurement(payload, int(now * 1000), height, birth, sex)
             if item is None:
                 log.warning("unreadable result frame (%d bytes)", len(payload))
                 continue
-            await asyncio.to_thread(queue.add, item)
+            seen = await asyncio.to_thread(queue.enqueue, item, seen)
             wake.set()
             log.info("measured, %d pending", len(queue.items))
             # 秤出结果后还会亮一阵、继续广播；歇一会儿再扫，免得反复连它（BlueZ 在设备停播约 30 秒后才从缓存里清掉）
             await asyncio.sleep(60)
-    finally:  # 被外层重启（HA 集成）时别留下一个还在推送的旧任务
+    finally:
+        # 取消 asyncio 任务不会终止已经发出的线程请求。重启前先收回旧队列的写入权。
+        await asyncio.to_thread(queue.close)
         push_task.cancel()
+        await asyncio.gather(push_task, return_exceptions=True)
 
 
 def _self_check() -> None:
@@ -341,8 +435,8 @@ def _self_check() -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         q = Queue(Path(d) / "q.json")
-        q.add(item)
-        q.add({**item, "a7_hex": bare.hex()})
+        seen = q.enqueue(item, [])
+        q.enqueue({**item, "a7_hex": bare.hex()}, seen)
         assert len(Queue(Path(d) / "q.json").items) == 2
         q.drop_first(1)
         assert [i["a7_hex"] for i in Queue(Path(d) / "q.json").items] == [bare.hex()]
