@@ -1,8 +1,9 @@
 // 可复现趋势口径（trend_v1 / training_v1）。所有日历按请求时区（默认 Asia/Shanghai）的自然日计算。
 
+import { Temporal } from '@js-temporal/polyfill'
 import type { ToolContext, ToolOutcome } from './mcp'
 import { parseRange, type Range, readSnapshot, resolveProfile, VISIBLE } from './queries'
-import { addDays, isoInZone, KtError, localDate, zonedMidnight } from './util'
+import { isoInZone, KtError, localDate, zonedMidnight } from './util'
 import { readStoredEntry, type StoredEntry } from './workouts'
 
 export const BODY_FORMULA_VERSION = 'trend_v1'
@@ -36,23 +37,14 @@ export const median = (values: number[]): number => {
 }
 const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length
 
-const weekday = (date: string) => {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
-  return (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7 // 周一 = 0
-}
-
 function periodStartDate(date: string, interval: Interval): string {
-  if (interval === 'week') return addDays(date, -weekday(date))
-  if (interval === 'month') return `${date.slice(0, 7)}-01`
-  return date
+  const day = Temporal.PlainDate.from(date)
+  if (interval === 'week') return day.subtract({ days: day.dayOfWeek - 1 }).toString()
+  if (interval === 'month') return day.with({ day: 1 }).toString()
+  return day.toString()
 }
 
-function nextPeriodDate(start: string, interval: Interval): string {
-  if (interval === 'day') return addDays(start, 1)
-  if (interval === 'week') return addDays(start, 7)
-  const [y, m] = start.split('-').map(Number) as [number, number]
-  return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`
-}
+const PERIOD_STEP = { day: { days: 1 }, week: { weeks: 1 }, month: { months: 1 } } as const
 
 interface Period {
   startDate: string
@@ -70,7 +62,7 @@ export function periods(range: Range, interval: Interval): Period[] {
   let cursor = periodStartDate(localDate(range.startMs, range.timezone), interval)
   let calStart = zonedMidnight(cursor, range.timezone)
   while (calStart < range.endMs) {
-    const next = nextPeriodDate(cursor, interval)
+    const next = Temporal.PlainDate.from(cursor).add(PERIOD_STEP[interval]).toString()
     const calEnd = zonedMidnight(next, range.timezone)
     const startMs = Math.max(calStart, range.startMs)
     const endMs = Math.min(calEnd, range.endMs)
@@ -134,8 +126,9 @@ function sampleValue(sample: BodySample, metric: BodyMetric): number | null {
 }
 
 function lookbackDate(start: string, interval: Interval): string {
-  if (interval === 'month') return periodStartDate(addDays(start, -1), 'month')
-  return addDays(start, interval === 'day' ? -6 : -7)
+  return Temporal.PlainDate.from(start)
+    .subtract(interval === 'day' ? { days: 6 } : PERIOD_STEP[interval])
+    .toString()
 }
 
 export function computeBodyTrend(

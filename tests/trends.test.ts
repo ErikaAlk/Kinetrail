@@ -123,6 +123,19 @@ describe('体测趋势口径 trend_v1（固定数字）', () => {
     expect(median([3, 1, 2, 10])).toBe(2.5)
   })
 
+  it('周期跨越四位年份的上界时仍按请求结束时刻截断', () => {
+    const range = parseRange({
+      start: '9999-12-31T00:00:00Z',
+      end: '9999-12-31T23:59:59Z',
+      timezone: 'UTC',
+    })
+    for (const interval of ['day', 'week', 'month'] as const) {
+      const result = periods(range, interval)
+      expect(result).toHaveLength(1)
+      expect(result[0]?.endMs).toBe(range.endMs)
+    }
+  })
+
   it('午夜向前调表时，前一天的最后一小时仍留在原来的自然日', () => {
     const range = parseRange({
       start: '2018-11-03T00:00:00-03:00',

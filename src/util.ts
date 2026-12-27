@@ -230,12 +230,6 @@ export function zonedMidnight(date: string, tz: string): number {
   return Temporal.PlainDate.from(date).toZonedDateTime(tz).epochMilliseconds
 }
 
-export function addDays(date: string, days: number): string {
-  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
-  const t = new Date(Date.UTC(y, m - 1, d + days))
-  return `${pad(t.getUTCFullYear(), 4)}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`
-}
-
 /** UTC 毫秒 → 带目标时区偏移的 RFC3339（秒精度）。 */
 export function isoInZone(ms: number, tz: string): string {
   const p = zonedParts(ms, tz)
