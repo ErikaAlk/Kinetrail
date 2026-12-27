@@ -139,20 +139,23 @@ export function computeBodyTrend(
   windows = periods(range, interval),
 ): TrendPoint[] {
   const tz = range.timezone
+  // 各指标与重叠窗口共享同一批测量的本地日期。
+  const dated = samples.map((s) => ({ sample: s, day: localDate(s.measuredMs, tz) }))
   // 窗口 [from,to) 内：先按自然日取中位数，再对有数据的日等权平均；缺该指标的测量计入 missing。
   const windowStats = (metric: BodyMetric, fromMs: number, toMs: number) => {
     const byDay = new Map<string, number[]>()
     let missing = 0
     let count = 0
-    for (const s of samples) {
+    for (const { sample: s, day } of dated) {
       if (s.measuredMs < fromMs || s.measuredMs >= toMs) continue
       const v = sampleValue(s, metric)
       if (v === null) {
         missing++
         continue
       }
-      const day = localDate(s.measuredMs, tz)
-      byDay.set(day, [...(byDay.get(day) ?? []), v])
+      const values = byDay.get(day)
+      if (values) values.push(v)
+      else byDay.set(day, [v])
       count++
     }
     const medians = [...byDay.values()].map(median)
