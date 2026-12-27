@@ -18,6 +18,18 @@ class CalendarDataTest {
     private val range = parseCalendar(File("../../tests/fixtures/calendar-response.json").readText())
 
     @Test
+    fun `跨日训练按日历时区显示起止时间`() {
+        val day = parseCalendar(
+            """{"timezone":"Asia/Shanghai","days":[{"date":"2026-09-15","sessions":[
+                {"started_at":"2026-09-14T23:30:00Z","ended_at":"2026-09-15T00:10:00Z"}
+            ]}]}""",
+        ).days.getValue(LocalDate.of(2026, 9, 15))
+        val session = day.sessions.single()
+        assertEquals("2026-09-15T07:30+08:00", session.startedAt.toString())
+        assertEquals("2026-09-15T08:10+08:00", session.endedAt.toString())
+    }
+
+    @Test
     fun `按日期取到当天的训练与体测`() {
         assertEquals(setOf(LocalDate.of(2026, 9, 14), LocalDate.of(2026, 9, 16)), range.days.keys)
         assertEquals(false, range.truncated)
