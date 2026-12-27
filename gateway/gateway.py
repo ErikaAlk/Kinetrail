@@ -126,30 +126,53 @@ def remember(seen: list[str], digest: str) -> list[str]:
 
 
 class Queue:
-    """待发项存一个 JSON 文件。推送在线程里跑，和主循环的 add 用同一把锁，不会同时写文件。"""
+    """推送线程与采集线程共用一把锁，串行更新待发文件。"""
 
     def __init__(self, path: Path):
         self.path = path
         self.items: list[dict] = load_json(path, [])
         self.lock = threading.Lock()
+        self.closed = False
 
-    def save(self) -> None:
-        save_json(self.path, self.items)
+    def recover_seen(self) -> list[str]:
+        """启动推送前补齐上次入队后未能持久化的帧哈希。"""
+        path = self.path.with_name("seen.json")
+        seen = load_json(path, [])
+        updated = seen
+        for item in self.items[-SEEN_LIMIT:]:
+            updated = remember(updated, fingerprint(bytes.fromhex(item["a7_hex"])))
+        if updated != seen:
+            save_json(path, updated)
+        return updated
 
-    def add(self, item: dict) -> None:
+    def enqueue(self, item: dict, seen: list[str]) -> list[str]:
+        updated = remember(seen, fingerprint(bytes.fromhex(item["a7_hex"])))
         with self.lock:
-            self.items.append(item)
-            self.save()
+            if self.closed:
+                raise RuntimeError("queue closed")
+            # 待发项写入后才能记为已见，两次写入间不允许推送线程移除新记录。
+            # 写入中断时保持关闭，旧请求的回执不能再修改磁盘，重启后由 recover_seen 接管。
+            self.closed = True
+            pending = [*self.items, item]
+            save_json(self.path, pending)
+            self.items = pending
+            save_json(self.path.with_name("seen.json"), updated)
+            self.closed = False
+        return updated
 
     def head(self, count: int) -> list[dict]:
         with self.lock:
-            return self.items[:count]
+            return [] if self.closed else self.items[:count]
 
-    def drop_first(self, count: int) -> None:
+    def drop_first(self, count: int) -> bool:
         # 按位置删刚发出去的那一批：不同称重可能同一毫秒（时钟回拨），按时间删会连没发的一起删掉
         with self.lock:
-            self.items = self.items[count:]
-            self.save()
+            if self.closed:
+                return False
+            pending = self.items[count:]
+            save_json(self.path, pending)
+            self.items = pending
+            return True
 
 
 def ipv4_first(infos: list) -> list:
@@ -236,8 +259,7 @@ def acknowledge(queue: Queue, batch: list[dict], result: dict) -> bool:
     codes = sorted({r["code"] for r in result["rejected"]})
     log.info("pushed %d: accepted=%s unchanged=%s rejected=%s",
              len(batch), result["accepted"], result["unchanged"], codes or "none")
-    queue.drop_first(len(batch))
-    return True
+    return queue.drop_first(len(batch))
 
 
 def flush(queue: Queue, origin: str, token: str) -> None:
@@ -322,8 +344,7 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
     birth = dt.date.fromisoformat(env["KT_BIRTH_DATE"])
     sex = int(env["KT_SEX"])
     queue = await asyncio.to_thread(Queue, Path(env.get("KT_QUEUE", "/var/lib/kinetrail-gateway/queue.json")))
-    seen_path = queue.path.with_name("seen.json")
-    seen: list[str] = await asyncio.to_thread(load_json, seen_path, [])
+    seen = await asyncio.to_thread(queue.recover_seen)
     log.info("started, %d pending", len(queue.items))
     wake = asyncio.Event()
     push_task = asyncio.create_task(pusher(queue, origin, token, wake))
@@ -347,13 +368,11 @@ async def run(env: Mapping[str, str] = os.environ) -> None:
                 log.info("connected but no result frame")
                 continue
             now = time.time()
-            seen = remember(seen, fingerprint(payload))
-            await asyncio.to_thread(save_json, seen_path, seen)
             item = measurement(payload, int(now * 1000), height, birth, sex)
             if item is None:
                 log.warning("unreadable result frame (%d bytes)", len(payload))
                 continue
-            await asyncio.to_thread(queue.add, item)
+            seen = await asyncio.to_thread(queue.enqueue, item, seen)
             wake.set()
             log.info("measured, %d pending", len(queue.items))
             # 秤出结果后还会亮一阵、继续广播；歇一会儿再扫，免得反复连它（BlueZ 在设备停播约 30 秒后才从缓存里清掉）
@@ -380,8 +399,8 @@ def _self_check() -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         q = Queue(Path(d) / "q.json")
-        q.add(item)
-        q.add({**item, "a7_hex": bare.hex()})
+        seen = q.enqueue(item, [])
+        q.enqueue({**item, "a7_hex": bare.hex()}, seen)
         assert len(Queue(Path(d) / "q.json").items) == 2
         q.drop_first(1)
         assert [i["a7_hex"] for i in Queue(Path(d) / "q.json").items] == [bare.hex()]
