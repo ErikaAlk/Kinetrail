@@ -1,8 +1,30 @@
+import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from gateway import Queue, acknowledge, fingerprint, handle_failure
+from gateway import Queue, acknowledge, fingerprint, handle_failure, measurement
+
+
+class MeasurementTest(unittest.TestCase):
+    def test_result_boundaries(self):
+        path = Path(__file__).parent.parent / "tests" / "fixtures" / "gateway-measurement.json"
+        item = json.loads(path.read_text("utf-8"))
+        payload = bytes.fromhex(item["a7_hex"])
+        args = (item["time_ms"], 175, dt.date(1990, 6, 15), 1)
+        self.assertEqual(measurement(payload, *args), item)
+        self.assertIsNotNone(measurement(payload[:31] + bytes(8), *args))
+        for invalid in (
+            payload[:10],
+            payload[:30],
+            payload[:31] + bytes(9),
+            payload[:10] + bytes([25]) + bytes(50),
+            payload[:6] + (2000).to_bytes(3, "big") + payload[9:],
+            payload[:6] + (400001).to_bytes(3, "big") + payload[9:],
+        ):
+            with self.subTest(length=len(invalid)):
+                self.assertIsNone(measurement(invalid, *args))
 
 
 class DeliveryTest(unittest.TestCase):
