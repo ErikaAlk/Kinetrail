@@ -4,7 +4,7 @@
 
 把体脂秤读数和每一组训练存进自己的数据库，让 ChatGPT 照着事实回答。
 
-Android 设置中的「云端备份」支持手动备份、每日自动备份和历史恢复。推送令牌仅恢复到原服务地址，并使用恢复设备的密钥重新加密。请在手机以外保存恢复密钥。构建需要同级目录中的 `app-cloud-backup`，详见 [Android 说明](android/README.md)。
+Android 设置中的「云端备份」支持手动备份、每日自动备份和历史恢复。推送令牌仅恢复到原服务地址，并使用恢复设备的密钥重新加密。备份加密后保存在自己的 WebDAV 服务器，请在手机以外保存加密密码。详见 [Android 说明](android/README.md)。
 
 [![PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-00778F)](LICENSE.md)
 
