@@ -1,5 +1,9 @@
 # Android App 第三方声明
 
+## dav4jvm
+
+云端备份使用 [dav4jvm](https://github.com/bitfireAT/dav4jvm) 2.2.1 访问 WebDAV 服务器，未作修改，按 [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/) 授权。
+
 ## Lucide 图标
 
 `app/src/main/res/drawable/` 下的 ic_activity、ic_arrow_left、ic_calendar_days、ic_check、ic_chevron_right、ic_circle_check、ic_clipboard_list、ic_house、ic_image、ic_key_round、ic_refresh_cw、ic_rotate_cw、ic_settings_2、ic_triangle_alert 由 [Lucide](https://lucide.dev) 的 SVG 转成 VectorDrawable。`ic_weight`（体重秤）按同一规格自绘，`ic_launcher_foreground` 来自本仓库 `assets/icon.svg`，都不属于 Lucide。
