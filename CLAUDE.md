@@ -1,5 +1,7 @@
 # CLAUDE.md — Kinetrail
 
+更新记录统一写入根目录的 [CHANGELOG.md](CHANGELOG.md)，按日期倒序排列。README 保留使用说明和更新记录链接。
+
 个人体测（2026-09-22 起由体脂秤网关经 BLE 推送，2026-09-24 起网关跑在 T6 上的 HAOS 虚拟机里（HA 自定义集成），之前是手机经 Health Connect 推送、更早是 FitDays 只读拉取）与训练事实的远程 MCP 服务器。Cloudflare Worker + D1 + OAuth Provider(KV) + Access OIDC。契约以 `ARCHITECTURE_DECISION.md`、`DATA_CONTRACT.md`、`MCP_CONTRACT.md` 为准；Health Connect 方案与实测见 `research/HEALTHCONNECT.md`；手机端在 `android/`；体脂秤网关在 `gateway/`（部署步骤在它的 README）；运维见 `docs/operations.md`；适配小米体脂秤 S800 的步骤见 `docs/xiaomi-s800.md`。
 
 ## 命令

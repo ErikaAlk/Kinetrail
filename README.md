@@ -160,6 +160,7 @@ npm run check
 
 | 文档 | 内容 |
 | --- | --- |
+| [更新记录](CHANGELOG.md) | 各次功能变更和修复 |
 | [运维手册](docs/operations.md) | 从零部署、验收、升级回滚、加密备份与恢复、凭据轮换、故障排查 |
 | [架构决策](ARCHITECTURE_DECISION.md) | 为什么选 Worker + D1 + Access |
 | [数据契约](DATA_CONTRACT.md) | 数据集、版本与删除规则、训练状态机、单位换算、趋势公式 |
